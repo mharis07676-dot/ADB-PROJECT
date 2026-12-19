@@ -15,12 +15,13 @@ services:
     command: ["postgres", "-c", "wal_level=logical", "-c", "max_wal_senders=10", "-c", "max_replication_slots=10",
               "-c", "shared_buffers=512MB", "-c", "max_wal_size=4GB", "-c", "archive_mode=on",
               "-c", "archive_command=test ! -f /wal_archive/%f && cp %p /wal_archive/%f",
-              "-c", "log_lock_waits=on", "-c", "deadlock_timeout=1s"]
+              "-c", "log_lock_waits=on", "-c", "deadlock_timeout=1s", "-c", "archive_timeout=10s"]
     environment: {POSTGRES_USER: safenest, POSTGRES_PASSWORD: safenest, POSTGRES_DB: safenest}
     ports: ["15433:5432"]
     volumes:
       - labpg:/var/lib/postgresql/data
       - labwal:/wal_archive
+      - labbackup:/backup
       - ./sql:/sql:ro
       - ./scripts:/lab_scripts:ro
       - ./evidence:/evidence
@@ -57,6 +58,7 @@ services:
 volumes:
   labpg:
   labwal:
+  labbackup:
   labmongo1:
   labmongo2:
   labmongo3:

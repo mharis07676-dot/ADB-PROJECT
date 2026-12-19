@@ -1,0 +1,42 @@
+Database: localhost:15433/safenest
+
+== Lost update (both sessions read free_slots=10 and write back one less)
+  READ COMMITTED, read-then-write            read {'B': 10, 'A': 10} -> {'A': 'committed', 'B': 'committed'} ; final free_slots = 9
+  READ COMMITTED, SELECT ... FOR UPDATE      read {'B': 10, 'A': 9} -> {'B': 'committed', 'A': 'committed'} ; final free_slots = 8
+  READ COMMITTED, atomic UPDATE              read {'B': '-', 'A': '-'} -> {'B': 'committed', 'A': 'committed'} ; final free_slots = 8
+  SERIALIZABLE, read-then-write              read {'A': 10, 'B': 10} -> {'B': 'committed', 'A': 'aborted 40001'} ; final free_slots = 9
+
+== Non-repeatable read (A reads twice, B updates and commits in between)
+  READ COMMITTED  : A read 10 then 9   (non-repeatable read)
+  REPEATABLE READ : A read 10 then 10   (repeatable)
+
+== Phantom (A counts the queued restores of node 7 twice, B inserts a queued request in between)
+  READ COMMITTED  : A counted 66 then 67   (phantom)
+  REPEATABLE READ : A counted 66 then 66   (no phantom: snapshot)
+
+== Dirty read attempt on PostgreSQL (A has an uncommitted change; B asks at READ UNCOMMITTED)
+  B (READ UNCOMMITTED) saw 10: the uncommitted 1 is never visible, PostgreSQL treats it as READ COMMITTED
+
+== Hot row: 10 sessions updating one node row for 10s
+  READ COMMITTED :      421 transactions/s committed, 0 aborts (SQLSTATE 40001), retried
+  SERIALIZABLE   :      121 transactions/s committed, 10111 aborts (SQLSTATE 40001), retried
+
+== Deadlock: T1 updates node 1 then 2, T2 updates node 2 then 1
+  opposite order : {'T2': 'aborted 40P01 (DeadlockDetected)', 'T1': 'committed'}
+  ascending order (prevention): {'T2': 'committed', 'T1': 'committed'}
+
+---- PostgreSQL server log: deadlock report
+2026-12-19 16:24:56.098 UTC [2667] HINT:  See server log for query details.
+2026-12-19 16:24:56.098 UTC [2667] CONTEXT:  while updating tuple (0,122) in relation "storage_node"
+2026-12-19 16:24:56.098 UTC [2667] STATEMENT:  UPDATE storage_node SET free_slots = free_slots WHERE node_id = 2
+2026-12-19 16:24:56.099 UTC [2668] LOG:  process 2668 acquired ShareLock on transaction 23429 after 1000.635 ms
+--
+2026-12-19 16:25:30.149 UTC [2815] STATEMENT:  UPDATE storage_node SET free_slots = free_slots WHERE node_id = 1
+2026-12-19 16:25:30.149 UTC [2815] ERROR:  deadlock detected
+2026-12-19 16:25:30.149 UTC [2815] DETAIL:  Process 2815 waits for ShareLock on transaction 39013; blocked by process 2814.
+	Process 2814 waits for ShareLock on transaction 39014; blocked by process 2815.
+	Process 2815: UPDATE storage_node SET free_slots = free_slots WHERE node_id = 1
+	Process 2814: UPDATE storage_node SET free_slots = free_slots WHERE node_id = 2
+2026-12-19 16:25:30.149 UTC [2815] HINT:  See server log for query details.
+2026-12-19 16:25:30.149 UTC [2815] CONTEXT:  while updating tuple (0,59) in relation "storage_node"
+2026-12-19 16:25:30.149 UTC [2815] STATEMENT:  UPDATE storage_node SET free_slots = free_slots WHERE node_id = 1

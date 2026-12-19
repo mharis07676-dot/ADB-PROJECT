@@ -1,0 +1,32 @@
+
+== 0. state before
+node 3 free_slots = 20
+quota_billing rows = 5000
+database size = 1055 MB
+
+== 1. base backup
+pg_basebackup: renaming backup_manifest.tmp to backup_manifest
+pg_basebackup: base backup completed
+base backup (plain): 6.2 s, 1.1G
+base backup (tar + gzip): 92.1 s, 436M compressed
+
+== 2. a good change, then more commits (marker rows once per second)
+
+== 3. record the recovery target, then damage the data
+recovery target time (just before the damage): 2026-12-19 16:43:48.306570+00
+AFTER DAMAGE: quota_billing rows = 0, node 3 free_slots = 0
+
+== 4. point-in-time recovery into a new server
+recovery finished: server accepts writes again after 11.5 s (RTO target: 5 min)
+
+== 5. what the recovered server contains
+quota_billing rows = 5000
+node 3 free_slots = 15
+last marker recovered: 8 of 8; the newest recovered commit is 2.1 s older than the target time (data lost, RPO target: 1 min)
+2026-12-19 16:44:03.557 UTC [3750] LOG:  database system is ready to accept read-only connections
+2026-12-19 16:44:03.845 UTC [3753] LOG:  recovery stopping before commit of transaction 39342, time 2026-12-19 16:43:50.14564+00
+2026-12-19 16:44:04.078 UTC [3753] LOG:  archive recovery complete
+2026-12-19 16:44:04.525 UTC [3750] LOG:  database system is ready to accept connections
+
+== 6. repair the original server from the recovered one, then clean up
+original server repaired: quota_billing rows = 5000, node 3 free_slots = 20

@@ -1,0 +1,3 @@
+MySQL 8.4.13
+  B at READ UNCOMMITTED: while A was uncommitted B read 11; after A rolled back B reads 12  -> DIRTY READ (saw a value that was never committed)
+  B at READ COMMITTED  : while A was uncommitted B read 12; after A rolled back B reads 12  -> no dirty read

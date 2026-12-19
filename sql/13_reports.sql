@@ -87,3 +87,21 @@ SELECT s.snapshot_id, s.node_id, n.site, d.client_id, c.name AS client_name, s.s
   JOIN protected_database d ON d.database_id = j.database_id
   JOIN client c ON c.client_id = d.client_id
  WHERE c.residency_restricted AND n.site = 'CLD';
+
+-- ---------------------------------------------------------------------
+-- Hardening (loaded last): pin the search_path of every routine of this schema.
+-- pg_dump / pg_restore / logical-replication workers run with an empty search_path, and the
+-- trigger functions refer to tables by their plain name; without this a data-only restore
+-- (e.g. repairing from a point-in-time recovery) fails with 'relation "client" does not exist'.
+-- ---------------------------------------------------------------------
+DO $$
+DECLARE r record;
+BEGIN
+  FOR r IN SELECT p.oid::regprocedure AS sig
+           FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+           WHERE n.nspname = 'public' AND p.prokind IN ('f', 'p')
+             AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = p.oid AND d.deptype = 'e')
+  LOOP
+    EXECUTE format('ALTER ROUTINE %s SET search_path = public, pg_temp', r.sig);
+  END LOOP;
+END $$;
