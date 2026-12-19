@@ -77,7 +77,7 @@ The role needs superuser rights for the generator (it loads with `session_replic
 | FR6 / section 9 retention that respects dependency chains, two-person manual purge | `purge_expired_snapshots`, `request_manual_purge`, `approve_manual_purge` |
 | FR7 / section 8 reports (30-day restore SLA, RPO compliance, client SLA) | `sql/05_reports.sql` |
 | FR8 impact analysis | `services.impact` |
-| Section 7 - Patroni, etcd quorum, synchronous replication (RPO 0), row-filtered replica | `docker/`, `docker-compose.ha.yml`, `sql/04_replication.sql` |
+| Section 7 - Patroni, etcd quorum, synchronous replication (RPO 0), row-filtered replica | `docker/`, `docker-compose.ha.yml`, `sql/12_replication.sql` |
 | Section 12 - security: TLS, row-level security, append-only audit | `sql/03_security.sql`, `docker/entrypoint-pg.sh` |
 | Section 13 - test plan (tests 1-8) + extras | `scripts/run_tests.py` -> `TEST_RESULTS.md` |
 

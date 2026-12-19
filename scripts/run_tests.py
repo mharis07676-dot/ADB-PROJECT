@@ -44,27 +44,29 @@ RESULTS = []
 # ---------------------------------------------------------------- fixtures
 def new_client(restricted=False, quota=20 * 10 ** 9, plan="standard"):
     with db.tx() as cur:
-        cur.execute("INSERT INTO client (name, plan, sla, region, in_country_only) "
-                    "VALUES (%s, %s, 'gold', %s, %s) RETURNING client_id",
-                    (f"ZZ-TEST-{uuid.uuid4().hex[:8]}", plan, "Lahore" if restricted else "Dubai",
-                     restricted))
+        tag = uuid.uuid4().hex[:8]
+        cur.execute("INSERT INTO client (name, contact_email, plan, sla, region, residency_restricted) "
+                    "VALUES (%s, %s, %s, 'gold', %s, %s) RETURNING client_id",
+                    (f"ZZ-TEST-{tag}", f"zz-{tag}@test.example", plan, "PB", restricted))
         cid = cur.fetchone()["client_id"]
-        cur.execute("INSERT INTO quota_billing (client_id, quota_bytes) VALUES (%s, %s)", (cid, quota))
+        cur.execute("INSERT INTO quota_billing (client_id, quota_bytes, restricted) VALUES (%s, %s, %s)",
+                    (cid, quota, restricted))
     return cid
 
 
 def new_database(client_id):
-    return db.one("INSERT INTO protected_database (client_id, engine, size_bytes, rpo_seconds,"
-                  " rto_seconds) VALUES (%s, 'postgresql', 1000000, 300, 900) "
-                  "RETURNING database_id", (client_id,))["database_id"]
+    return db.one("INSERT INTO protected_database (client_id, engine, size_gb, rpo_min, rto_min, restricted)"
+                  " SELECT client_id, 'postgresql', 1, 5, 15, residency_restricted FROM client "
+                  "WHERE client_id = %s RETURNING database_id", (client_id,))["database_id"]
 
 
 def node_in(sites, exclude_active=True):
     q = ("SELECT node_id FROM storage_node n WHERE n.status = 'online' AND n.site = ANY(%s) "
          + ("AND NOT EXISTS (SELECT 1 FROM restore_request r WHERE r.node_id = n.node_id "
-            "AND r.status IN ('reserved','running')) " if exclude_active else "")
+            "AND r.status IN ('queued','running')) " if exclude_active else "")
          + "ORDER BY node_id LIMIT 1")
-    return db.one(q, (list(sites),))["node_id"]
+    sites = [sites] if isinstance(sites, str) else list(sites)
+    return db.one(q, (sites,))["node_id"]
 
 
 def register(database_id, jtype, when, node_id, size, checksum, locator=None, retention_days=None,
@@ -82,11 +84,11 @@ def fake_sha(s):
 
 # ------------------------------------------------------------------- tests
 def t1_last_slot():
-    row = db.one("SELECT s.snapshot_id, s.node_id, n.free_slots, n.max_slots FROM snapshot s "
+    row = db.one("SELECT s.snapshot_id, s.node_id, n.free_slots, n.total_slots FROM snapshot s "
                  "JOIN storage_node n USING (node_id) WHERE s.verified AND s.expires_at > now() "
                  "AND n.status = 'online' AND NOT EXISTS (SELECT 1 FROM restore_request r WHERE "
-                 "r.node_id = n.node_id AND r.status IN ('reserved','running')) LIMIT 1")
-    node, snap, orig = row["node_id"], row["snapshot_id"], (row["free_slots"], row["max_slots"])
+                 "r.node_id = n.node_id AND r.status IN ('queued','running')) LIMIT 1")
+    node, snap, orig = row["node_id"], row["snapshot_id"], (row["free_slots"], row["total_slots"])
     rounds, racers, bad = 25, 8, []
     try:
         for rnd in range(rounds):
@@ -110,7 +112,7 @@ def t1_last_slot():
             for w in winners:
                 services.finish_restore(w, "failed")
     finally:
-        db.one("WITH u AS (UPDATE storage_node SET max_slots = %s, free_slots = %s WHERE node_id = %s"
+        db.one("WITH u AS (UPDATE storage_node SET total_slots = %s, free_slots = %s WHERE node_id = %s"
                " RETURNING 1) SELECT count(*) FROM u", (orig[1], orig[0], node))
     ok = not bad
     return (PASS if ok else FAIL,
@@ -143,7 +145,7 @@ def t2_retry():
 def t5_corrupt():
     cid = new_client()
     dbid = new_database(cid)
-    node = node_in("A")
+    node = node_in("LHR")
     with tempfile.TemporaryDirectory() as d:
         vault = sim.Vault(d)
         s = sim.SimDatabase(5)
@@ -200,7 +202,7 @@ def t6_peak(quick):
 def t7_pitr():
     cid = new_client()
     dbid = new_database(cid)
-    node = node_in("A")
+    node = node_in("LHR")
     s = sim.SimDatabase(7)
     s.write(0, 3000, 400)
     with tempfile.TemporaryDirectory() as d:
@@ -237,9 +239,9 @@ def t7_pitr():
         except sim.ChecksumError:
             refused = True
         pitr = None
-        ok_plan = services.plan_pitr(dbid, sim.at(1500), target_site="B", requested_by="test")
+        ok_plan = services.plan_pitr(dbid, sim.at(1500), target_site="KHI", requested_by="test")
         pitr = ok_plan["failover_id"]
-        services.finish_restore(ok_plan["restore_id"], "completed")
+        services.finish_restore(ok_plan["restore_id"], "done")
         ev = db.one("SELECT kind, from_site, to_site, status FROM failover_event WHERE failover_id = %s",
                     (pitr,))
     ok = (not bad and not before["restorable"] and chain_ok_before and not after["restorable"]
@@ -257,24 +259,24 @@ def t8_restricted():
     notes = []
     cid_r, cid_n = new_client(restricted=True), new_client(restricted=False)
     db_r, db_n = new_database(cid_r), new_database(cid_n)
-    cloud_node, lah_node = node_in("C", False), node_in("A")
+    cloud_node, lah_node = node_in("CLD", False), node_in("LHR")
     # the catalog itself must refuse to place a restricted client's backup in the cloud
     _, blocked = register(db_r, "full", dt.datetime.now(dt.timezone.utc), cloud_node, 1000, fake_sha(1))
     _, allowed = register(db_n, "full", dt.datetime.now(dt.timezone.utc), cloud_node, 1000, fake_sha(2))
     _, local = register(db_r, "full", dt.datetime.now(dt.timezone.utc), lah_node, 1000, fake_sha(3))
     stored_in_c = db.one("SELECT count(*) AS n FROM snapshot s JOIN storage_node n USING (node_id) "
-                         "WHERE s.in_country_only AND n.site = 'C'")["n"]
+                         "WHERE s.restricted AND n.site = 'CLD'")["n"]
     local_ok = (blocked["snapshot_id"] is None and blocked["status"] == "residency_blocked"
                 and allowed["snapshot_id"] and local["snapshot_id"] and stored_in_c == 0)
     notes.append(f"catalog: restricted->cloud node blocked ({blocked['status']}), permitted->cloud allowed, "
                  f"restricted snapshots on site-C nodes = {stored_in_c}")
-    if not config.SITE_DSNS.get("C"):
+    if not config.SITE_DSNS.get("CLD"):
         return (PASS if local_ok else FAIL), "; ".join(notes) + \
             "; CLOUD REPLICA NOT CHECKED (no SITE_C_DSN: start the three-site stack to verify replication)"
 
     # ---- cloud cross-check over logical replication
     def cloud(sql, params=None):
-        with db.connect(config.SITE_DSNS["C"]) as c, c.cursor() as cur:
+        with db.connect(config.SITE_DSNS["CLD"]) as c, c.cursor() as cur:
             cur.execute(sql, params)
             return cur.fetchall()
 
@@ -288,9 +290,14 @@ def t8_restricted():
                 pass
             time.sleep(1)
         return False
-    tables = ["client", "protected_database", "backup_job", "snapshot", "restore_request", "quota_billing"]
+    # the report publishes only these four (+ storage_node); protected_database, quota_billing and
+    # audit_log are not in the publication at all - they must simply not exist as rows in the cloud
+    tables = {"client": "residency_restricted", "backup_job": "restricted", "snapshot": "restricted",
+              "restore_request": "restricted"}
     synced = wait(lambda: cloud("SELECT count(*) FROM client WHERE client_id = %s", (cid_n,))[0][0] == 1)
-    leaks = {t: cloud(f"SELECT count(*) FROM {t} WHERE in_country_only")[0][0] for t in tables}
+    leaks = {t: cloud(f"SELECT count(*) FROM {t} WHERE {col}")[0][0] for t, col in tables.items()}
+    for t in ("protected_database", "quota_billing"):
+        leaks[t] = cloud(f"SELECT count(*) FROM {t}")[0][0]            # never replicated: must be empty
     no_restricted_client = cloud("SELECT count(*) FROM client WHERE client_id = %s", (cid_r,))[0][0] == 0
     no_restricted_snap = cloud("SELECT count(*) FROM snapshot WHERE snapshot_id = %s",
                                (local["snapshot_id"],))[0][0] == 0
@@ -298,14 +305,14 @@ def t8_restricted():
                                         (allowed["snapshot_id"],))[0][0] == 1)
     # flip a permitted client to restricted: its rows must disappear from the cloud
     with db.tx() as cur:
-        cur.execute("UPDATE client SET in_country_only = TRUE WHERE client_id = %s", (cid_n,))
+        cur.execute("UPDATE client SET residency_restricted = TRUE WHERE client_id = %s", (cid_n,))
     removed = wait(lambda: cloud("SELECT (SELECT count(*) FROM client WHERE client_id = %s) + "
                                  "(SELECT count(*) FROM snapshot WHERE snapshot_id = %s)",
                                  (cid_n, allowed["snapshot_id"]))[0][0] == 0)
     total_leak = sum(leaks.values())
     # leave the catalog as found: the temporary client is permitted again
     with db.tx() as cur:
-        cur.execute("UPDATE client SET in_country_only = FALSE WHERE client_id = %s", (cid_n,))
+        cur.execute("UPDATE client SET residency_restricted = FALSE WHERE client_id = %s", (cid_n,))
     notes.append(f"cloud replica: permitted client replicated={synced}, restricted rows in cloud tables="
                  f"{total_leak}, restricted client present={not no_restricted_client}, restricted snapshot "
                  f"present={not no_restricted_snap}, permitted snapshot replicated={permitted_snap}, rows "
@@ -331,15 +338,15 @@ def _docker(*args, check=True):
 
 
 def ha_available():
-    a, b = config.PATRONI_URLS.get("A"), config.PATRONI_URLS.get("B")
+    a, b = config.PATRONI_URLS.get("LHR"), config.PATRONI_URLS.get("KHI")
     if not (a and b):
         return False
     return _http(a + "/patroni") is not None or _http(b + "/patroni") is not None
 
 
 def leader():
-    """('A'|'B'|None) according to Patroni's REST API (200 on /primary = leader)."""
-    for site in ("A", "B"):
+    """('LHR'|'KHI'|None) according to Patroni's REST API (200 on /primary = leader)."""
+    for site in ("LHR", "KHI"):
         if _http(config.PATRONI_URLS[site] + "/primary") == 200:
             return site
     return None
@@ -408,8 +415,8 @@ def t3_stop_primary():
         cur.execute("CREATE TABLE IF NOT EXISTS ha_probe (id bigserial PRIMARY KEY, run_id text, seq int,"
                     " ts timestamptz DEFAULT now())")
         c.commit()
-    names = {"A": "safenest-pg-lahore", "B": "safenest-pg-karachi"}
-    victim, survivor = start, "B" if start == "A" else "A"
+    names = {"LHR": "safenest-pg-lahore", "KHI": "safenest-pg-karachi"}
+    victim, survivor = start, "KHI" if start == "LHR" else "LHR"
     w = Writer()
     w.start()
     time.sleep(3)
@@ -452,9 +459,9 @@ def t4_isolate():
     start = wait_healthy()
     if not start:
         return FAIL, "cluster not healthy before the test"
-    other = "B" if start == "A" else "A"
-    pg = {"A": "safenest-pg-lahore", "B": "safenest-pg-karachi"}
-    etcd = {"A": "safenest-etcd-lahore", "B": "safenest-etcd-karachi"}
+    other = "KHI" if start == "LHR" else "LHR"
+    pg = {"LHR": "safenest-pg-lahore", "KHI": "safenest-pg-karachi"}
+    etcd = {"LHR": "safenest-etcd-lahore", "KHI": "safenest-etcd-karachi"}
     net = "safenest_net"
     w = Writer()
     w.start()
@@ -529,7 +536,7 @@ def x_security():
                f"jobs={a['visible_jobs']}; unconfigured session sees {unset} clients): {rls}")
     # append-only audit log
     refused = 0
-    for stmt in ("UPDATE audit_log SET actor = 'x'", "DELETE FROM audit_log", "TRUNCATE audit_log"):
+    for stmt in ("UPDATE audit_log SET changed_by = 'x'", "DELETE FROM audit_log", "TRUNCATE audit_log"):
         try:
             with db.tx() as cur:
                 cur.execute(stmt)
@@ -539,7 +546,7 @@ def x_security():
     # two-person purge
     cid = new_client()
     dbid = new_database(cid)
-    _, res = register(dbid, "full", dt.datetime.now(dt.timezone.utc), node_in("A", False), 5000, fake_sha("p"))
+    _, res = register(dbid, "full", dt.datetime.now(dt.timezone.utc), node_in("LHR", False), 5000, fake_sha("p"))
     req = services.request_manual_purge(res["snapshot_id"], "alice", "customer request")
     try:
         services.approve_manual_purge(req["request_id"], "alice")
@@ -562,13 +569,13 @@ def x_security():
 def x_billing_quota():
     cid = new_client(quota=12 * 10 ** 9, plan="standard")
     dbid = new_database(cid)
-    node = node_in("A", False)
+    node = node_in("LHR", False)
     now = dt.datetime.now(dt.timezone.utc)
     n0 = db.one("SELECT used_bytes FROM storage_node WHERE node_id = %s", (node,))["used_bytes"]
     for i in range(2):                                              # 2 x 5 GB inside the quota
         register(dbid, "full", now - dt.timedelta(minutes=i), node, 5 * 10 ** 9, fake_sha(f"b{i}"))
     q = db.one("SELECT used_bytes, amount_due FROM quota_billing WHERE client_id = %s", (cid,))
-    expected = 2 * round(5 * 0.022, 2)
+    expected = 2 * round(5 * 0.02, 2)               # flat USD 0.02 / GB
     n1 = db.one("SELECT used_bytes FROM storage_node WHERE node_id = %s", (node,))["used_bytes"]
     _, over = register(dbid, "full", now - dt.timedelta(minutes=5), node, 5 * 10 ** 9, fake_sha("over"))
     q2 = db.one("SELECT used_bytes, amount_due FROM quota_billing WHERE client_id = %s", (cid,))
@@ -586,7 +593,7 @@ def x_billing_quota():
 def x_retention():
     cid = new_client()
     dbid = new_database(cid)
-    node = node_in("A", False)
+    node = node_in("LHR", False)
     now = dt.datetime.now(dt.timezone.utc)
     day = dt.timedelta(days=1)
     # full 100d ago (expired), incremental 40d (expired), incremental 5d (live), logs 20d (expired) / 1d (live)

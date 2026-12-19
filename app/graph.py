@@ -82,7 +82,7 @@ class Neo4jGraph:
                       f"FOR (x:{label}) REQUIRE x.id IS UNIQUE") if label != "Site" else \
                 self._run("CREATE CONSTRAINT site_code IF NOT EXISTS FOR (x:Site) REQUIRE x.code IS UNIQUE")
         nodes = db.all_("SELECT node_id, site FROM storage_node")
-        self._run("UNWIND ['A','B','C'] AS s MERGE (:Site {code: s})")
+        self._run("UNWIND ['LHR','KHI','CLD'] AS s MERGE (:Site {code: s})")
         self._run("UNWIND $rows AS r MERGE (n:Node {id: r.node_id}) WITH n, r "
                   "MATCH (s:Site {code: r.site}) MERGE (n)-[:IN_SITE]->(s)", rows=nodes)
         # databases + owners in batches (server-side cursor keeps memory flat)

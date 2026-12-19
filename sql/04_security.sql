@@ -78,21 +78,25 @@ REVOKE UPDATE, DELETE, TRUNCATE ON audit_log FROM PUBLIC;
 -- ---------------------------------------------------------------------
 -- Audit triggers: restores, failovers, deletions
 -- The acting user comes from the session setting app.actor.
+-- t_restore_audit (report 2.3): every restore status change is logged with
+-- old and new status; an INSERT logs old_status = NULL.
 -- ---------------------------------------------------------------------
-CREATE OR REPLACE FUNCTION audit_restore() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION trg_audit_restore() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  IF TG_OP = 'INSERT' OR NEW.status IS DISTINCT FROM OLD.status THEN
-    INSERT INTO audit_log (actor, action, object_type, object_id, details)
-    VALUES (COALESCE(NULLIF(current_setting('app.actor', true), ''), 'system'),
-            'restore_' || NEW.status, 'restore', NEW.restore_id::text,
-            jsonb_build_object('snapshot_id', NEW.snapshot_id, 'node_id', NEW.node_id));
+  IF TG_OP = 'UPDATE' AND NEW.status IS NOT DISTINCT FROM OLD.status THEN
+    RETURN NEW;                               -- UPDATE OF status that changed nothing
   END IF;
-  RETURN NULL;
+  INSERT INTO audit_log (changed_by, action, object_type, object_id, restore_id, old_status,
+                         new_status, details)
+  VALUES (_actor(), 'restore_' || NEW.status, 'restore', NEW.restore_id::text, NEW.restore_id,
+          CASE WHEN TG_OP = 'UPDATE' THEN OLD.status END, NEW.status,
+          jsonb_build_object('snapshot_id', NEW.snapshot_id, 'node_id', NEW.node_id));
+  RETURN NEW;
 END $$;
 
 CREATE OR REPLACE FUNCTION audit_failover() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  INSERT INTO audit_log (actor, action, object_type, object_id, details)
+  INSERT INTO audit_log (changed_by, action, object_type, object_id, details)
   VALUES (COALESCE(NULLIF(current_setting('app.actor', true), ''), NEW.requested_by, 'system'),
           NEW.kind || '_' || NEW.status, 'failover', NEW.failover_id::text,
           jsonb_build_object('from_site', NEW.from_site, 'to_site', NEW.to_site,
@@ -102,7 +106,7 @@ END $$;
 
 CREATE OR REPLACE FUNCTION audit_snapshot_delete() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  INSERT INTO audit_log (actor, action, object_type, object_id, details)
+  INSERT INTO audit_log (changed_by, action, object_type, object_id, details)
   VALUES (COALESCE(NULLIF(current_setting('app.actor', true), ''), 'retention'),
           'snapshot_deleted', 'snapshot', OLD.snapshot_id::text,
           jsonb_build_object('job_id', OLD.job_id, 'node_id', OLD.node_id,
@@ -112,12 +116,11 @@ END $$;
 
 DROP TRIGGER IF EXISTS aud_restore_ins ON restore_request;
 DROP TRIGGER IF EXISTS aud_restore_upd ON restore_request;
+DROP TRIGGER IF EXISTS t_restore_audit ON restore_request;
 DROP TRIGGER IF EXISTS aud_failover    ON failover_event;
 DROP TRIGGER IF EXISTS aud_snap_del    ON snapshot;
-CREATE TRIGGER aud_restore_ins AFTER INSERT ON restore_request
-  FOR EACH ROW EXECUTE FUNCTION audit_restore();
-CREATE TRIGGER aud_restore_upd AFTER UPDATE OF status ON restore_request
-  FOR EACH ROW EXECUTE FUNCTION audit_restore();
+CREATE TRIGGER t_restore_audit AFTER INSERT OR UPDATE OF status ON restore_request
+  FOR EACH ROW EXECUTE FUNCTION trg_audit_restore();
 CREATE TRIGGER aud_failover AFTER INSERT ON failover_event
   FOR EACH ROW EXECUTE FUNCTION audit_failover();
 CREATE TRIGGER aud_snap_del AFTER DELETE ON snapshot

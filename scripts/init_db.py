@@ -1,31 +1,35 @@
 """Create/upgrade the SafeNest schema on any PostgreSQL 15+ server (no psql needed).
 
-    python -m scripts.init_db                  # applies sql/01..05 to $DATABASE_URL
-    python -m scripts.init_db --no-replication # skip the cloud publication (04)
+    python -m scripts.init_db                  # applies the install files to $DATABASE_URL
+    python -m scripts.init_db --no-replication # skip the cloud publication (12)
+
+Install files (the other sql/NN_*.sql files are the lab scripts of the report: data generator,
+tests, optimisation, index study, fragmentation ... they are run on purpose, not installed).
 
 The scripts are idempotent - running them again is harmless.
 Needs a role that may create tables, roles and policies (e.g. the database owner/superuser).
 """
 import argparse
-import glob
 import os
 
 from app import db
 
 SQL_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sql")
+INSTALL = ["01_schema.sql", "03_programs.sql", "04_security.sql", "12_replication.sql",
+           "13_reports.sql"]
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--no-replication", action="store_true", help="skip 04_replication.sql")
+    ap.add_argument("--no-replication", action="store_true", help="skip 12_replication.sql")
     args = ap.parse_args()
-    files = sorted(glob.glob(os.path.join(SQL_DIR, "0*.sql")))
+    files = [os.path.join(SQL_DIR, n) for n in INSTALL]
     with db.connect() as conn:
         conn.autocommit = True
         with conn.cursor() as cur:
             for f in files:
                 name = os.path.basename(f)
-                if args.no_replication and name.startswith("04_"):
+                if args.no_replication and name.startswith("12_"):
                     print(f"skip   {name}")
                     continue
                 print(f"apply  {name}", flush=True)

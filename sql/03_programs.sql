@@ -1,8 +1,14 @@
 -- =====================================================================
--- SafeNest Cloud - transactional logic (sections 6, 9, 12 of the docs)
+-- SafeNest Cloud - database programs (report sections 2.3, 4.1, 4.4)
+--
+-- Two layers share one implementation:
+--   core functions   register_snapshot, reserve_restore_slot, release_restore_slot ...
+--                    (what the API, the load test and the tests call)
+--   report objects   sp_reserve_restore, sp_register_snapshot, fn_met_rto,
+--                    trg_check_quota (t_quota)          -- section 2.3 of the report
 --
 -- Lock order used by every function that touches several rows
--- (documented in 6.3 as "rows are locked in a fixed order"):
+-- (report 4.4: "both transactions lock node_id in ascending order"):
 --        storage_node  ->  quota_billing  ->  job / snapshot / restore rows
 --
 -- Custom SQLSTATE codes (mapped to HTTP codes by the API):
@@ -11,33 +17,39 @@
 --   SN005 object not found                      SN006 node offline
 -- =====================================================================
 
+CREATE OR REPLACE FUNCTION _actor() RETURNS text LANGUAGE sql STABLE AS $$
+  SELECT COALESCE(NULLIF(current_setting('app.actor', true), ''), 'system')
+$$;
+
 -- ---------------------------------------------------------------------
--- Residency flag inheritance (needed by logical-replication row filters)
+-- Residency flag inheritance (report 2.1 "justified denormalization (a)"):
+-- `restricted` is copied from the client when a row is created, because
+-- logical-replication row filters can only test columns of their own table.
 -- ---------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION trg_res_from_client() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  SELECT COALESCE(c.in_country_only, FALSE) INTO NEW.in_country_only
+  SELECT COALESCE(c.residency_restricted, FALSE) INTO NEW.restricted
     FROM client c WHERE c.client_id = NEW.client_id;
   RETURN NEW;
 END $$;
 
 CREATE OR REPLACE FUNCTION trg_res_job() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  SELECT COALESCE(d.in_country_only, FALSE) INTO NEW.in_country_only
+  SELECT COALESCE(d.restricted, FALSE) INTO NEW.restricted
     FROM protected_database d WHERE d.database_id = NEW.database_id;
   RETURN NEW;
 END $$;
 
 CREATE OR REPLACE FUNCTION trg_res_snapshot() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  SELECT COALESCE(j.in_country_only, FALSE) INTO NEW.in_country_only
+  SELECT COALESCE(j.restricted, FALSE) INTO NEW.restricted
     FROM backup_job j WHERE j.job_id = NEW.job_id AND j.scheduled_at = NEW.scheduled_at;
   RETURN NEW;
 END $$;
 
 CREATE OR REPLACE FUNCTION trg_res_restore() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  SELECT COALESCE(s.in_country_only, FALSE) INTO NEW.in_country_only
+  SELECT COALESCE(s.restricted, FALSE) INTO NEW.restricted
     FROM snapshot s WHERE s.snapshot_id = NEW.snapshot_id;
   RETURN NEW;
 END $$;
@@ -53,20 +65,20 @@ CREATE TRIGGER res_job     BEFORE INSERT ON backup_job         FOR EACH ROW EXEC
 CREATE TRIGGER res_snap    BEFORE INSERT ON snapshot           FOR EACH ROW EXECUTE FUNCTION trg_res_snapshot();
 CREATE TRIGGER res_restore BEFORE INSERT ON restore_request   FOR EACH ROW EXECUTE FUNCTION trg_res_restore();
 
--- When a client flips to in_country_only, propagate the flag to its rows
--- (the logical-replication row filters then remove them from the cloud).
+-- "changing a client's residency requires a controlled update of all copies":
+-- when the flag flips, propagate it (the row filters then add/remove the rows in the cloud).
 CREATE OR REPLACE FUNCTION client_residency_changed() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  IF NEW.in_country_only IS DISTINCT FROM OLD.in_country_only THEN
-    UPDATE quota_billing      SET in_country_only = NEW.in_country_only WHERE client_id = NEW.client_id;
-    UPDATE protected_database SET in_country_only = NEW.in_country_only WHERE client_id = NEW.client_id;
-    UPDATE backup_job j SET in_country_only = NEW.in_country_only
+  IF NEW.residency_restricted IS DISTINCT FROM OLD.residency_restricted THEN
+    UPDATE quota_billing      SET restricted = NEW.residency_restricted WHERE client_id = NEW.client_id;
+    UPDATE protected_database SET restricted = NEW.residency_restricted WHERE client_id = NEW.client_id;
+    UPDATE backup_job j SET restricted = NEW.residency_restricted
       FROM protected_database d WHERE d.database_id = j.database_id AND d.client_id = NEW.client_id;
-    UPDATE snapshot s SET in_country_only = NEW.in_country_only
+    UPDATE snapshot s SET restricted = NEW.residency_restricted
       FROM backup_job j, protected_database d
       WHERE j.job_id = s.job_id AND j.scheduled_at = s.scheduled_at
         AND d.database_id = j.database_id AND d.client_id = NEW.client_id;
-    UPDATE restore_request r SET in_country_only = NEW.in_country_only
+    UPDATE restore_request r SET restricted = NEW.residency_restricted
       FROM snapshot s, backup_job j, protected_database d
       WHERE s.snapshot_id = r.snapshot_id AND j.job_id = s.job_id AND j.scheduled_at = s.scheduled_at
         AND d.database_id = j.database_id AND d.client_id = NEW.client_id;
@@ -74,11 +86,27 @@ BEGIN
   RETURN NEW;
 END $$;
 DROP TRIGGER IF EXISTS client_res_changed ON client;
-CREATE TRIGGER client_res_changed AFTER UPDATE OF in_country_only ON client
+CREATE TRIGGER client_res_changed AFTER UPDATE OF residency_restricted ON client
   FOR EACH ROW EXECUTE FUNCTION client_residency_changed();
 
 -- ---------------------------------------------------------------------
--- FR1 / 6.2  Backup jobs: idempotent registration + start
+-- t_quota (report 2.3): usage can never exceed the quota.
+-- The error code is check_violation so register_snapshot can undo its
+-- sub-transaction exactly as it does for the CHECK constraints.
+-- ---------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION trg_check_quota() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.used_bytes > NEW.quota_bytes THEN
+    RAISE EXCEPTION 'quota exceeded for client %', NEW.client_id USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END $$;
+DROP TRIGGER IF EXISTS t_quota ON quota_billing;
+CREATE TRIGGER t_quota BEFORE UPDATE OF used_bytes ON quota_billing
+  FOR EACH ROW EXECUTE FUNCTION trg_check_quota();
+
+-- ---------------------------------------------------------------------
+-- FR1: idempotent registration + start of a backup job.
 -- A retry reuses request_key and scheduled_at, so the UNIQUE constraint
 -- turns the duplicate into a no-op and the original job id is returned.
 -- ---------------------------------------------------------------------
@@ -111,14 +139,15 @@ BEGIN
 END $$;
 
 -- ---------------------------------------------------------------------
--- FR2 / FR4 / 6.2  Register a snapshot and bill for it - atomically.
+-- FR2 / FR4  Register a snapshot and bill for it - atomically.
 -- Returns the snapshot id, or NULL when the snapshot was rejected; the job
 -- status then says why (checksum_failed / quota_exceeded / residency_blocked).
+-- p_snapshot_id lets sp_register_snapshot (report 2.3) choose the id.
 -- ---------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION register_snapshot(
   p_job_id bigint, p_job_scheduled_at timestamptz, p_node_id int, p_size_bytes bigint,
   p_reported_checksum text, p_computed_checksum text, p_expires_at timestamptz,
-  p_locator text DEFAULT NULL)
+  p_locator text DEFAULT NULL, p_snapshot_id bigint DEFAULT NULL)
 RETURNS bigint LANGUAGE plpgsql AS $$
 DECLARE
   v_job  record;
@@ -131,7 +160,7 @@ BEGIN
    WHERE job_id = p_job_id AND scheduled_at = p_job_scheduled_at AND node_id = p_node_id;
   IF FOUND THEN RETURN v_id; END IF;
 
-  SELECT j.database_id, j.job_type, d.client_id, c.in_country_only, c.plan
+  SELECT j.database_id, j.job_type, d.client_id, c.residency_restricted AS restricted, c.plan
     INTO v_job
     FROM backup_job j
     JOIN protected_database d ON d.database_id = j.database_id
@@ -145,21 +174,20 @@ BEGIN
   IF p_reported_checksum !~ '^[0-9a-f]{64}$' OR p_reported_checksum <> p_computed_checksum THEN
     UPDATE backup_job SET status = 'checksum_failed', finished_at = now()
      WHERE job_id = p_job_id AND scheduled_at = p_job_scheduled_at;
-    INSERT INTO audit_log (actor, action, object_type, object_id, details)
-    VALUES (COALESCE(NULLIF(current_setting('app.actor', true), ''), 'system'),
-            'checksum_failed', 'job', p_job_id::text,
+    INSERT INTO audit_log (changed_by, action, object_type, object_id, details)
+    VALUES (_actor(), 'checksum_failed', 'job', p_job_id::text,
             jsonb_build_object('reported', p_reported_checksum, 'computed', p_computed_checksum));
     RETURN NULL;
   END IF;
 
   -- 2. residency: restricted clients never leave Lahore/Karachi
-  IF v_job.in_country_only AND
-     (SELECT site FROM storage_node WHERE node_id = p_node_id) = 'C' THEN
+  IF v_job.restricted AND
+     (SELECT site FROM storage_node WHERE node_id = p_node_id) = 'CLD' THEN
     UPDATE backup_job SET status = 'residency_blocked', finished_at = now()
      WHERE job_id = p_job_id AND scheduled_at = p_job_scheduled_at;
-    INSERT INTO audit_log (actor, action, object_type, object_id, details)
-    VALUES (COALESCE(NULLIF(current_setting('app.actor', true), ''), 'system'),
-            'residency_blocked', 'job', p_job_id::text, jsonb_build_object('node_id', p_node_id));
+    INSERT INTO audit_log (changed_by, action, object_type, object_id, details)
+    VALUES (_actor(), 'residency_blocked', 'job', p_job_id::text,
+            jsonb_build_object('node_id', p_node_id));
     RETURN NULL;
   END IF;
 
@@ -175,30 +203,58 @@ BEGIN
     SELECT usd_per_gb INTO v_rate FROM plan_rate WHERE plan = v_job.plan;
     PERFORM 1 FROM quota_billing WHERE client_id = v_job.client_id FOR UPDATE;
 
-    INSERT INTO snapshot (job_id, scheduled_at, node_id, size_bytes, checksum, verified,
-                          expires_at, locator)
-    VALUES (p_job_id, p_job_scheduled_at, p_node_id, p_size_bytes, p_reported_checksum, TRUE,
-            p_expires_at, p_locator)
-    RETURNING snapshot_id INTO v_id;
+    IF p_snapshot_id IS NULL THEN
+      INSERT INTO snapshot (job_id, scheduled_at, node_id, size_bytes, checksum, verified,
+                            expires_at, locator)
+      VALUES (p_job_id, p_job_scheduled_at, p_node_id, p_size_bytes, p_reported_checksum, TRUE,
+              p_expires_at, p_locator)
+      RETURNING snapshot_id INTO v_id;
+    ELSE
+      INSERT INTO snapshot (snapshot_id, job_id, scheduled_at, node_id, size_bytes, checksum,
+                            verified, expires_at, locator)
+      VALUES (p_snapshot_id, p_job_id, p_job_scheduled_at, p_node_id, p_size_bytes,
+              p_reported_checksum, TRUE, p_expires_at, p_locator)
+      RETURNING snapshot_id INTO v_id;
+      PERFORM setval(pg_get_serial_sequence('snapshot', 'snapshot_id'),
+                     GREATEST(v_id, (SELECT last_value FROM snapshot_snapshot_id_seq)));
+    END IF;
 
     UPDATE storage_node SET used_bytes = used_bytes + p_size_bytes WHERE node_id = p_node_id;
     UPDATE quota_billing
        SET used_bytes = used_bytes + p_size_bytes,
-           amount_due = amount_due + round(p_size_bytes::numeric / 1e9 * COALESCE(v_rate, 0.03), 2)
+           amount_due = amount_due + round(p_size_bytes::numeric / 1e9 * COALESCE(v_rate, 0.02), 2)
      WHERE client_id = v_job.client_id;
-    UPDATE backup_job SET status = 'succeeded', finished_at = now()
+    UPDATE backup_job SET status = 'success', finished_at = now(), bytes = p_size_bytes
      WHERE job_id = p_job_id AND scheduled_at = p_job_scheduled_at;
   EXCEPTION WHEN check_violation THEN
     -- quota or node capacity exceeded: nothing above was kept
     UPDATE backup_job SET status = 'quota_exceeded', finished_at = now()
      WHERE job_id = p_job_id AND scheduled_at = p_job_scheduled_at;
-    INSERT INTO audit_log (actor, action, object_type, object_id, details)
-    VALUES (COALESCE(NULLIF(current_setting('app.actor', true), ''), 'system'),
-            'quota_exceeded', 'job', p_job_id::text,
+    INSERT INTO audit_log (changed_by, action, object_type, object_id, details)
+    VALUES (_actor(), 'quota_exceeded', 'job', p_job_id::text,
             jsonb_build_object('client_id', v_job.client_id, 'size_bytes', p_size_bytes));
     RETURN NULL;
   END;
   RETURN v_id;
+END $$;
+
+-- report 2.3: sp_register_snapshot - only for a job that already succeeded; the checksum was
+-- verified by the caller, so the same function is used with reported = computed.
+CREATE OR REPLACE PROCEDURE sp_register_snapshot(
+  p_id bigint, p_job bigint, p_at timestamptz, p_node int, p_checksum text, p_size bigint)
+LANGUAGE plpgsql AS $$
+DECLARE v_status text; v_new bigint;
+BEGIN
+  SELECT j.status INTO v_status FROM backup_job j WHERE j.job_id = p_job AND j.scheduled_at = p_at;
+  IF v_status IS DISTINCT FROM 'success' THEN
+    RAISE EXCEPTION 'job % did not succeed or does not exist', p_job;
+  END IF;
+  v_new := register_snapshot(p_job, p_at, p_node, p_size, p_checksum, p_checksum,
+                             now() + interval '90 days', NULL, p_id);
+  IF v_new IS NULL THEN
+    -- rejected (quota / residency): abort the whole call so nothing is changed
+    RAISE EXCEPTION 'snapshot for job % was rejected (quota or residency)', p_job;
+  END IF;
 END $$;
 
 -- Re-verify a stored artifact (periodic integrity scan / restore drill).
@@ -216,20 +272,21 @@ BEGIN
     RETURN TRUE;
   END IF;
   UPDATE snapshot SET verified = FALSE WHERE snapshot_id = p_snapshot_id;
-  INSERT INTO audit_log (actor, action, object_type, object_id, details)
-  VALUES (COALESCE(NULLIF(current_setting('app.actor', true), ''), 'system'),
-          'checksum_failed', 'snapshot', p_snapshot_id::text,
+  INSERT INTO audit_log (changed_by, action, object_type, object_id, details)
+  VALUES (_actor(), 'checksum_failed', 'snapshot', p_snapshot_id::text,
           jsonb_build_object('stored', v_stored, 'recomputed', p_recomputed_checksum));
   RETURN FALSE;
 END $$;
 
 -- ---------------------------------------------------------------------
--- FR3 / 6.1  Reserve a restore slot.
--- The documented statement: one conditional UPDATE locks the node row and
--- prevents overbooking; the INSERT only happens for a verified snapshot.
--- If no row is inserted the function raises, which rolls the slot back.
+-- FR3  Reserve a restore slot (report 4.1 / O4).
+-- One conditional UPDATE locks the node row and prevents overbooking; the
+-- INSERT only happens for a verified, unexpired snapshot. If no row is
+-- inserted the function raises, which rolls the slot back.
+-- p_status: 'queued' (slot held, restore not started) or 'running'.
 -- ---------------------------------------------------------------------
-CREATE OR REPLACE FUNCTION reserve_restore_slot(p_node_id int, p_snapshot_id bigint)
+CREATE OR REPLACE FUNCTION reserve_restore_slot(p_node_id int, p_snapshot_id bigint,
+                                                p_status text DEFAULT 'queued')
 RETURNS bigint LANGUAGE plpgsql AS $$
 DECLARE
   v_restore_id bigint;
@@ -241,7 +298,7 @@ BEGIN
     RETURNING node_id),
   ins AS (
     INSERT INTO restore_request (snapshot_id, node_id, status)
-    SELECT s.snapshot_id, slot.node_id, 'reserved'
+    SELECT s.snapshot_id, slot.node_id, p_status
       FROM slot JOIN snapshot s ON s.node_id = slot.node_id
      WHERE s.snapshot_id = p_snapshot_id AND s.verified AND s.expires_at > now()
     RETURNING restore_id)
@@ -256,9 +313,9 @@ BEGIN
   SELECT s.verified, s.expires_at, s.node_id INTO v_snap
     FROM snapshot s WHERE s.snapshot_id = p_snapshot_id;
   IF NOT FOUND THEN
-    RAISE EXCEPTION 'snapshot % does not exist', p_snapshot_id USING ERRCODE = 'SN005';
+    RAISE EXCEPTION 'snapshot % is missing or unverified', p_snapshot_id USING ERRCODE = 'SN005';
   ELSIF NOT v_snap.verified THEN
-    RAISE EXCEPTION 'snapshot % is not verified', p_snapshot_id USING ERRCODE = 'SN002';
+    RAISE EXCEPTION 'snapshot % is missing or unverified', p_snapshot_id USING ERRCODE = 'SN002';
   ELSIF v_snap.expires_at <= now() THEN
     RAISE EXCEPTION 'snapshot % has expired', p_snapshot_id USING ERRCODE = 'SN002';
   ELSIF v_snap.node_id <> p_node_id THEN
@@ -269,35 +326,58 @@ BEGIN
   END IF;
 END $$;
 
+-- report 2.3: sp_reserve_restore - the restore starts immediately ('running').
+CREATE OR REPLACE PROCEDURE sp_reserve_restore(p_snapshot bigint)
+LANGUAGE plpgsql AS $$
+DECLARE v_node int;
+BEGIN
+  SELECT node_id INTO v_node FROM snapshot WHERE snapshot_id = p_snapshot;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'snapshot % is missing or unverified', p_snapshot USING ERRCODE = 'SN005';
+  END IF;
+  PERFORM reserve_restore_slot(v_node, p_snapshot, 'running');
+END $$;
+
 CREATE OR REPLACE FUNCTION start_restore(p_restore_id bigint) RETURNS boolean
 LANGUAGE plpgsql AS $$
 BEGIN
   UPDATE restore_request SET status = 'running'
-   WHERE restore_id = p_restore_id AND status = 'reserved';
+   WHERE restore_id = p_restore_id AND status = 'queued';
   RETURN FOUND;
 END $$;
 
--- The slot is returned when the restore completes or fails. Idempotent.
+-- The slot is returned when the restore finishes ('done') or fails. Idempotent.
 CREATE OR REPLACE FUNCTION release_restore_slot(p_restore_id bigint, p_outcome text)
 RETURNS boolean LANGUAGE plpgsql AS $$
 DECLARE v_node int;
 BEGIN
-  IF p_outcome NOT IN ('completed', 'failed') THEN
-    RAISE EXCEPTION 'outcome must be completed or failed';
+  IF p_outcome NOT IN ('done', 'failed') THEN
+    RAISE EXCEPTION 'outcome must be done or failed';
   END IF;
   SELECT node_id INTO v_node FROM restore_request WHERE restore_id = p_restore_id;
   IF NOT FOUND THEN RETURN FALSE; END IF;
 
   PERFORM 1 FROM storage_node WHERE node_id = v_node FOR UPDATE;     -- node first
-  UPDATE restore_request SET status = p_outcome, completed_at = now()
-   WHERE restore_id = p_restore_id AND status IN ('reserved', 'running');
+  UPDATE restore_request SET status = p_outcome, finished_at = now()
+   WHERE restore_id = p_restore_id AND status IN ('queued', 'running');
   IF NOT FOUND THEN RETURN FALSE; END IF;                             -- already released
-  UPDATE storage_node SET free_slots = LEAST(free_slots + 1, max_slots) WHERE node_id = v_node;
+  UPDATE storage_node SET free_slots = LEAST(free_slots + 1, total_slots) WHERE node_id = v_node;
   RETURN TRUE;
 END $$;
 
+-- report 2.3: fn_met_rto - did a finished restore meet the database's RTO?
+CREATE OR REPLACE FUNCTION fn_met_rto(p_restore_id bigint) RETURNS boolean
+LANGUAGE sql STABLE AS $$
+  SELECT r.finished_at - r.requested_at <= make_interval(mins => d.rto_min)
+    FROM restore_request r
+    JOIN snapshot s USING (snapshot_id)
+    JOIN backup_job j USING (job_id, scheduled_at)
+    JOIN protected_database d USING (database_id)
+   WHERE r.restore_id = p_restore_id AND r.status = 'done'
+$$;
+
 -- ---------------------------------------------------------------------
--- FR6 / section 9  Retention purge that respects dependencies.
+-- FR6 / report O7  Retention purge that respects dependencies.
 --
 --  * full        is needed while a later, unexpired incremental or log exists
 --                in the same chain (no newer full in between)
@@ -309,7 +389,7 @@ END $$;
 CREATE OR REPLACE FUNCTION _delete_snapshots(p_ids bigint[])
 RETURNS TABLE (o_purged bigint, o_freed bigint) LANGUAGE plpgsql AS $$
 BEGIN
-  -- lock order: storage_node -> quota_billing
+  -- lock order: storage_node -> quota_billing (ascending ids)
   PERFORM 1 FROM storage_node
    WHERE node_id IN (SELECT node_id FROM snapshot WHERE snapshot_id = ANY (p_ids))
    ORDER BY node_id FOR UPDATE;
@@ -398,7 +478,7 @@ BEGIN
   END IF;
   INSERT INTO purge_request (snapshot_id, reason, requested_by)
   VALUES (p_snapshot_id, p_reason, p_requested_by) RETURNING request_id INTO v_id;
-  INSERT INTO audit_log (actor, action, object_type, object_id, details)
+  INSERT INTO audit_log (changed_by, action, object_type, object_id, details)
   VALUES (p_requested_by, 'manual_purge_requested', 'snapshot', p_snapshot_id::text,
           jsonb_build_object('request_id', v_id, 'reason', p_reason));
   RETURN v_id;
@@ -418,13 +498,13 @@ BEGIN
       USING ERRCODE = 'SN004';
   END IF;
   IF EXISTS (SELECT 1 FROM restore_request
-              WHERE snapshot_id = v_req.snapshot_id AND status IN ('reserved', 'running')) THEN
+              WHERE snapshot_id = v_req.snapshot_id AND status IN ('queued', 'running')) THEN
     RAISE EXCEPTION 'snapshot % has an active restore', v_req.snapshot_id USING ERRCODE = 'SN002';
   END IF;
   UPDATE purge_request SET approved_by = p_approver, approved_at = now(), executed = TRUE
    WHERE request_id = p_request_id;
   PERFORM _delete_snapshots(ARRAY[v_req.snapshot_id]);
-  INSERT INTO audit_log (actor, action, object_type, object_id, details)
+  INSERT INTO audit_log (changed_by, action, object_type, object_id, details)
   VALUES (p_approver, 'manual_purge_executed', 'snapshot', v_req.snapshot_id::text,
           jsonb_build_object('request_id', p_request_id, 'requested_by', v_req.requested_by));
   RETURN TRUE;
@@ -446,7 +526,7 @@ LANGUAGE sql STABLE AS $$
            s.checksum::text AS checksum, s.verified, s.locator, s.expires_at
       FROM backup_job j
       JOIN snapshot s ON s.job_id = j.job_id AND s.scheduled_at = j.scheduled_at
-     WHERE j.database_id = p_database_id AND j.status = 'succeeded'
+     WHERE j.database_id = p_database_id AND j.status = 'success'
      ORDER BY s.job_id, s.scheduled_at, s.verified DESC, s.snapshot_id),
   base AS (
     SELECT * FROM cand

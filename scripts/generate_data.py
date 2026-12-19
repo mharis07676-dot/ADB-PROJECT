@@ -32,10 +32,9 @@ RETENTION = config.RETENTION_DAYS
 SPAN_DAYS = 120
 TOP_SHARE = 0.40
 TOP_FRACTION = 0.01
-PK_CITIES = ["Lahore", "Karachi", "Islamabad"]
-REGIONS = PK_CITIES + ["Dubai", "Singapore"]
-SLA = {"gold": (300, 900), "silver": (3600, 7200), "bronze": (21600, 28800)}
-RATE = {"basic": 0.03, "standard": 0.022, "premium": 0.015}
+REGIONS = ["PB", "SD", "INTL"]                   # Punjab, Sindh, international (report 2.1)
+SLA = {"gold": (5, 15), "silver": (60, 120), "bronze": (360, 480)}     # (RPO, RTO) in minutes
+RATE_PER_GB = 0.02                                 # flat USD 0.02 / GB (report 7.1: 5 GB -> 0.10)
 ENGINES = ["postgresql", "mysql", "mssql", "mongodb", "oracle"]
 TELEMETRY_TYPES = ["agent_heartbeat", "backup_started", "backup_completed", "log_segment_received",
                    "agent_retry", "restore_started", "restore_completed", "checksum_failed",
@@ -109,9 +108,9 @@ def main():
     cur.execute("TRUNCATE telemetry_event, replica, purge_request, failover_event, restore_request,"
                 " snapshot, backup_job, quota_billing, protected_database, client, storage_node,"
                 " audit_log RESTART IDENTITY")
-    if config.SITE_DSNS.get("C"):
-        # TRUNCATE is not replicated (see sql/04_replication.sql), so reset the cloud copy too
-        with psycopg2.connect(config.SITE_DSNS["C"]) as cconn, cconn.cursor() as ccur:
+    if config.SITE_DSNS.get("CLD"):
+        # TRUNCATE is not replicated (see sql/12_replication.sql), so reset the cloud copy too
+        with psycopg2.connect(config.SITE_DSNS["CLD"]) as cconn, cconn.cursor() as ccur:
             ccur.execute("TRUNCATE client, protected_database, backup_job, snapshot, restore_request,"
                          " quota_billing, storage_node, replica, purge_request, failover_event,"
                          " telemetry_event CASCADE")
@@ -123,10 +122,12 @@ def main():
     # ---------------------------------------------------------------- clients
     plan = rng.choice(["basic", "standard", "premium"], n_client, p=[0.5, 0.35, 0.15])
     sla = rng.choice(["bronze", "silver", "gold"], n_client, p=[0.5, 0.3, 0.2])
-    region = rng.choice(REGIONS, n_client, p=[0.30, 0.25, 0.15, 0.20, 0.10])
-    restricted = np.isin(region, PK_CITIES) & (rng.random(n_client) < 0.30)
-    copy(cur, "client", ["client_id", "name", "plan", "sla", "region", "in_country_only"],
+    region = rng.choice(REGIONS, n_client, p=[0.45, 0.30, 0.25])
+    restricted = (region != "INTL") & (rng.random(n_client) < 0.30)   # restricted => PB or SD only
+    copy(cur, "client", ["client_id", "name", "contact_email", "plan", "sla", "region",
+                         "residency_restricted"],
          [list(range(1, n_client + 1)), [f"Client-{i:05d}" for i in range(1, n_client + 1)],
+          [f"ops{i}@client{i:05d}.example" for i in range(1, n_client + 1)],
           plan.tolist(), sla.tolist(), region.tolist(), tf(restricted)])
     log(f"clients loaded ({int(restricted.sum())} restricted = in-country only)")
 
@@ -136,10 +137,9 @@ def main():
     sla_of_db = sla[db_client]
     rpo = np.array([SLA[x][0] for x in sla_of_db])
     rto = np.array([SLA[x][1] for x in sla_of_db])
-    db_size = np.minimum(rng.lognormal(np.log(4e10), 1.1, n_db), 5e12).astype(np.int64)
+    db_size = np.round(np.minimum(rng.lognormal(np.log(40), 1.1, n_db), 5000), 2)     # GB
     copy(cur, "protected_database",
-         ["database_id", "client_id", "engine", "size_bytes", "rpo_seconds", "rto_seconds",
-          "in_country_only"],
+         ["database_id", "client_id", "engine", "size_gb", "rpo_min", "rto_min", "restricted"],
          [list(range(1, n_db + 1)), (db_client + 1).tolist(),
           rng.choice(ENGINES, n_db, p=[0.35, 0.25, 0.15, 0.15, 0.10]).tolist(),
           db_size.tolist(), rpo.tolist(), rto.tolist(), tf(restricted[db_client])])
@@ -157,8 +157,8 @@ def main():
     db_w = db_w / db_w.sum()
 
     # -------------------------------------------------------------- storage nodes
-    site_of_node = np.array(["A"] * 30 + ["B"] * 20 + ["C"] * 10)
-    nodes_by_site = {k: np.where(site_of_node == k)[0] for k in "ABC"}
+    site_of_node = np.array(["LHR"] * 30 + ["KHI"] * 20 + ["CLD"] * 10)
+    nodes_by_site = {k: np.where(site_of_node == k)[0] for k in ("LHR", "KHI", "CLD")}
 
     # ------------------------------------------------------------------- jobs
     job_db = rng.choice(n_db, n_job, p=db_w)
@@ -171,7 +171,7 @@ def main():
     sched = day * 86400 + off_in_day                           # seconds since base0
     limit = int((now - base0).total_seconds()) - 5             # nothing is scheduled in the future
     sched = np.where(sched > limit, sched - 86400, sched)
-    status = rng.choice(["succeeded", "failed", "checksum_failed", "quota_exceeded"], n_job,
+    status = rng.choice(["success", "failed", "checksum_failed", "quota_exceeded"], n_job,
                         p=[0.91, 0.07, 0.01, 0.01])
     age_s = int((now - base0).total_seconds()) - sched
     status = np.where(age_s < 1800, np.where(rng.random(n_job) < 0.5, "queued", "running"), status)
@@ -179,18 +179,27 @@ def main():
     finished = np.where(np.isin(status, ["queued", "running"]), -1, sched + dur)
     job_restricted = restricted[db_client[job_db]]
     request_key = hex_ids(rng, n_job)
+    # bytes moved by a job (full >> incremental >> log); the snapshot of a successful job has the same size
+    med = np.select([job_type == "full", job_type == "incremental"], [2.0e9, 2.0e8], 2.0e7)
+    job_bytes = np.maximum(rng.lognormal(np.log(med), 0.9), 1e5).astype(np.int64)
+    # received_at = scheduled_at + agent delay; ~6% are late (> LATE_SECONDS after the schedule)
+    delay = np.where(rng.random(n_job) < 0.06, rng.integers(config.LATE_SECONDS * 2, 6 * 3600, n_job),
+                     rng.integers(0, 5, n_job))
 
     order = rng.permutation(n_job)                             # out-of-order arrival
     cols_job = ["job_id", "database_id", "job_type", "status", "request_key", "scheduled_at",
-                "finished_at", "in_country_only"]
+                "received_at", "finished_at", "bytes", "restricted"]
     sched_s = ts(sched, base0)
+    recv_s = ts(np.minimum(sched + delay, int((now - base0).total_seconds())), base0)
     fin_s = ts(np.maximum(finished, 0), base0)
     fin_s = [f if fi >= 0 else r"\N" for f, fi in zip(fin_s, finished.tolist())]
+    bytes_s = [str(b) if st == "success" else r"\N" for b, st in zip(job_bytes.tolist(), status.tolist())]
     job_ids = np.arange(1, n_job + 1)
     copy(cur, "backup_job", cols_job,
          [job_ids[order].tolist(), (job_db[order] + 1).tolist(), job_type[order].tolist(),
           status[order].tolist(), [request_key[i] for i in order], [sched_s[i] for i in order],
-          [fin_s[i] for i in order], np.where(job_restricted[order], "t", "f").tolist()])
+          [recv_s[i] for i in order], [fin_s[i] for i in order], [bytes_s[i] for i in order],
+          np.where(job_restricted[order], "t", "f").tolist()])
     log(f"{n_job} backup jobs loaded")
 
     # agent retries: >=5% duplicate requests (same request_key + scheduled_at, new job id).
@@ -200,7 +209,8 @@ def main():
     copy(cur, "stg_job", cols_job,
          [(np.arange(n_dup) + n_job + 1).tolist(), (job_db[dup_src] + 1).tolist(),
           job_type[dup_src].tolist(), ["queued"] * n_dup, [request_key[i] for i in dup_src],
-          [sched_s[i] for i in dup_src], [r"\N"] * n_dup, np.where(job_restricted[dup_src], "t", "f").tolist()])
+          [sched_s[i] for i in dup_src], [recv_s[i] for i in dup_src], [r"\N"] * n_dup,
+          [r"\N"] * n_dup, np.where(job_restricted[dup_src], "t", "f").tolist()])
     cur.execute("INSERT INTO backup_job SELECT * FROM stg_job ON CONFLICT DO NOTHING")
     dup_inserted = cur.rowcount
     log(f"{n_dup} duplicate job submissions replayed: {n_dup - dup_inserted} rejected by the "
@@ -208,23 +218,22 @@ def main():
     cur.execute("DROP TABLE stg_job")
 
     # -------------------------------------------------------------- snapshots
-    has_snap = (status == "succeeded") & ((job_type != "log") | (rng.random(n_job) < 0.31))
+    has_snap = (status == "success") & ((job_type != "log") | (rng.random(n_job) < 0.31))
     snap_job = np.where(has_snap)[0]                            # index into job arrays
     n_snap = len(snap_job)
     sj_type = job_type[snap_job]
     sj_db = job_db[snap_job]
     sj_client = db_client[sj_db]
     sj_restricted = restricted[sj_client]
-    # node choice: restricted clients only on sites A/B ("restricted clients stay in Lahore and Karachi")
-    site_pick = rng.choice(["A", "B", "C"], n_snap, p=[0.5, 0.3, 0.2])
-    site_pick = np.where(sj_restricted & (site_pick == "C"),
-                         rng.choice(["A", "B"], n_snap, p=[0.6, 0.4]), site_pick)
+    # node choice: restricted clients only on LHR/KHI ("restricted clients stay in Lahore and Karachi")
+    site_pick = rng.choice(["LHR", "KHI", "CLD"], n_snap, p=[0.5, 0.3, 0.2])
+    site_pick = np.where(sj_restricted & (site_pick == "CLD"),
+                         rng.choice(["LHR", "KHI"], n_snap, p=[0.6, 0.4]), site_pick)
     snap_node = np.empty(n_snap, np.int64)
-    for k in "ABC":
+    for k in ("LHR", "KHI", "CLD"):
         m = site_pick == k
         snap_node[m] = rng.choice(nodes_by_site[k], int(m.sum()))
-    med = np.select([sj_type == "full", sj_type == "incremental"], [2.0e9, 2.0e8], 2.0e7)
-    snap_size = np.maximum(rng.lognormal(np.log(med), 0.9), 1e5).astype(np.int64)
+    snap_size = job_bytes[snap_job]
     snap_verified = rng.random(n_snap) < 0.97
     ret_days = np.select([sj_type == "full", sj_type == "incremental"], [RETENTION["full"],
                                                                          RETENTION["incremental"]],
@@ -234,7 +243,7 @@ def main():
     snap_ids = np.arange(1, n_snap + 1)
     copy(cur, "snapshot",
          ["snapshot_id", "job_id", "scheduled_at", "node_id", "size_bytes", "checksum", "verified",
-          "expires_at", "locator", "in_country_only"],
+          "expires_at", "locator", "restricted"],
          [snap_ids.tolist(), job_ids[snap_job].tolist(), ts(snap_sched, base0),
           (snap_node + 1).tolist(), snap_size.tolist(), hex_ids(rng, n_snap, 32),
           tf(snap_verified), ts(expires, base0),
@@ -246,8 +255,8 @@ def main():
     ok_snaps = np.where(snap_verified)[0]
     pick = rng.choice(ok_snaps, n_restore)
     r_req = int((now - base0).total_seconds()) - rng.integers(60, 45 * 86400, n_restore)
-    r_status = rng.choice(["completed", "failed"], n_restore, p=[0.95, 0.05])
-    r_rto = rto[sj_db[pick]]
+    r_status = rng.choice(["done", "failed"], n_restore, p=[0.95, 0.05]).astype("U10")
+    r_rto = rto[sj_db[pick]] * 60                  # rto_min -> seconds
     r_dur = np.maximum(rng.lognormal(np.log(r_rto * 0.5), 0.8), 20).astype(np.int64)
     r_done = r_req + r_dur
     # a few restores are active right now (they hold slots)
@@ -256,7 +265,7 @@ def main():
     active_idx = np.arange(n_active)
     active_nodes = snap_node[pick[active_idx]]
     # no node may hold more active restores than it has slots
-    r_status[active_idx] = np.where(rng.random(n_active) < 0.5, "reserved", "running")
+    r_status[active_idx] = np.where(rng.random(n_active) < 0.5, "queued", "running")
     r_req[active_idx] = int((now - base0).total_seconds()) - rng.integers(10, 600, n_active)
     r_done_s = ts(r_done, base0)
     for i in active_idx:
@@ -265,8 +274,8 @@ def main():
     if node_active.max() > max_slots:
         raise SystemExit("too many active restores on one node - lower n_active")
     copy(cur, "restore_request",
-         ["restore_id", "snapshot_id", "node_id", "status", "requested_at", "completed_at",
-          "in_country_only"],
+         ["restore_id", "snapshot_id", "node_id", "status", "requested_at", "finished_at",
+          "restricted"],
          [list(range(1, n_restore + 1)), (pick + 1).tolist(), (snap_node[pick] + 1).tolist(),
           r_status.tolist(), ts(r_req, base0), r_done_s, tf(sj_restricted[pick])])
     log(f"{n_restore} restore requests loaded ({n_active} active)")
@@ -275,8 +284,8 @@ def main():
     kinds = rng.choice(["failover", "switchover", "pitr", "restore_drill"], n_failover,
                        p=[0.2, 0.3, 0.4, 0.1])
     f_start = int((now - base0).total_seconds()) - rng.integers(3600, SPAN_DAYS * 86400, n_failover)
-    f_from = rng.choice(["A", "B"], n_failover)
-    f_to = np.where(f_from == "A", "B", "A")
+    f_from = rng.choice(["LHR", "KHI"], n_failover)
+    f_to = np.where(f_from == "LHR", "KHI", "LHR")
     copy(cur, "failover_event",
          ["kind", "from_site", "to_site", "status", "requested_by", "started_at", "completed_at",
           "details"],
@@ -290,17 +299,16 @@ def main():
     capacity = np.maximum((used_node * rng.uniform(1.25, 1.6, n_node)).astype(np.int64), 10 ** 12)
     free = max_slots - node_active
     copy(cur, "storage_node",
-         ["node_id", "site", "capacity_bytes", "used_bytes", "free_slots", "max_slots", "status"],
+         ["node_id", "site", "capacity_bytes", "used_bytes", "free_slots", "total_slots", "status"],
          [list(range(1, n_node + 1)), site_of_node.tolist(), capacity.tolist(), used_node.tolist(),
           free.tolist(), [max_slots] * n_node, ["online"] * n_node])
 
     used_client = np.bincount(sj_client, weights=snap_size, minlength=n_client).astype(np.int64)
     quota = np.maximum((used_client * 1.25).astype(np.int64), 10 ** 11)
-    rate = np.array([RATE[p] for p in plan])
-    charge = np.bincount(sj_client, weights=np.round(snap_size / 1e9 * rate[sj_client], 2),
+    charge = np.bincount(sj_client, weights=np.round(snap_size / 1e9 * RATE_PER_GB, 2),
                          minlength=n_client)
     copy(cur, "quota_billing", ["client_id", "quota_bytes", "used_bytes", "amount_due",
-                                "in_country_only"],
+                                "restricted"],
          [list(range(1, n_client + 1)), quota.tolist(), used_client.tolist(),
           np.round(charge, 2).tolist(), tf(restricted)])
     log("storage nodes and quotas computed from snapshot totals")
@@ -310,14 +318,14 @@ def main():
     first = rng.integers(0, n_node, n_db)
     # restricted databases must not have replicas in the cloud (site C)
     for k in range(n_db):
-        if restricted[db_client[k]] and site_of_node[first[k]] == "C":
-            first[k] = rng.choice(nodes_by_site["A"] if rng.random() < 0.6 else nodes_by_site["B"])
+        if restricted[db_client[k]] and site_of_node[first[k]] == "CLD":
+            first[k] = rng.choice(nodes_by_site["LHR"] if rng.random() < 0.6 else nodes_by_site["KHI"])
     extra_db = rng.choice(n_db, max(0, n_rep - n_db), replace=False)
     second = rng.integers(0, n_node, len(extra_db))
     rep_rows = {(d, int(first[d])) for d in range(n_db)}
     for d, nd in zip(extra_db.tolist(), second.tolist()):
-        if restricted[db_client[d]] and site_of_node[nd] == "C":
-            nd = int(rng.choice(nodes_by_site["A"]))
+        if restricted[db_client[d]] and site_of_node[nd] == "CLD":
+            nd = int(rng.choice(nodes_by_site["LHR"]))
         if (d, nd) not in rep_rows:
             rep_rows.add((d, nd))
     rep_rows = sorted(rep_rows)
@@ -353,7 +361,7 @@ def main():
     log(f"top {TOP_FRACTION:.0%} of clients ({n_top}) produce {100 * top_jobs / total_jobs:.1f}% of jobs "
         f"(target ~{int(TOP_SHARE * 100)}%)")
     cur.execute("SELECT count(*) FROM snapshot s JOIN storage_node n USING (node_id) "
-                "WHERE s.in_country_only AND n.site = 'C'")
+                "WHERE s.restricted AND n.site = 'CLD'")
     log(f"restricted snapshots stored in the cloud site: {cur.fetchone()[0]} (must be 0)")
 
     if get_graph().backend == "neo4j":
@@ -386,7 +394,7 @@ def load_telemetry(rng, n, n_client, n_db, db_client, db_w, now, base0):
         d = int(dbi[j])
         details = {"reason": "network_loss", "attempt": int(attempt[j])} if types[j] == "agent_retry" \
             else {}
-        return {"event_id": f"{ids[j][:8]}-{ids[j][8:12]}-{ids[j][12:16]}-{ids[j][16:20]}-{ids[j][20:]}",
+        return {"event_id": int(ids[j][:15], 16),          # 60-bit integer id (unique key)
                 "client_id": int(db_client[d]) + 1, "database_id": d + 1, "type": str(types[j]),
                 "event_time": et, "received_time": rt, "details": details}
 

@@ -16,8 +16,8 @@ DBURL=$(echo "$URL" | sed -e 's#dbname=postgres#dbname=safenest#' \
 if [ "$DBURL" = "$URL" ]; then
   echo "post_bootstrap: cannot derive the safenest DB connection from: $URL" >&2; exit 1
 fi
-for f in /sql/01_schema.sql /sql/02_functions.sql /sql/03_security.sql \
-         /sql/04_replication.sql /sql/05_reports.sql; do
+for f in /sql/01_schema.sql /sql/03_programs.sql /sql/04_security.sql \
+         /sql/12_replication.sql /sql/13_reports.sql; do
   echo "post_bootstrap: loading $f"
   psql "$DBURL" -v ON_ERROR_STOP=1 -q -f "$f"
 done

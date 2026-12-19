@@ -176,7 +176,7 @@ def restore_start(rid):
 @app.post("/api/restores/<int:rid>/finish")
 def restore_finish(rid):
     d = body()
-    return jsonify(released=services.finish_restore(rid, d.get("outcome", "completed"),
+    return jsonify(released=services.finish_restore(rid, d.get("outcome", "done"),
                                                     actor=d.get("actor")))
 
 
@@ -211,7 +211,7 @@ def purge_approve(rid):
 def pitr():
     d = body()
     need(d, "database_id", "target_time")
-    p = services.plan_pitr(int(d["database_id"]), ts(d["target_time"]), d.get("target_site", "B"),
+    p = services.plan_pitr(int(d["database_id"]), ts(d["target_time"]), d.get("target_site", "KHI"),
                            d.get("requested_by", "operator"))
     return jsonify(p), 201
 
@@ -225,7 +225,7 @@ def restore_point():
 @app.post("/api/failover")
 def failover():
     d = body()
-    return jsonify(services.trigger_switchover(d.get("to_site", "B"), d.get("requested_by", "operator")))
+    return jsonify(services.trigger_switchover(d.get("to_site", "KHI"), d.get("requested_by", "operator")))
 
 
 @app.get("/api/failovers")
@@ -241,8 +241,8 @@ def impact_node(node_id):
 
 @app.get("/api/impact/site/<site>")
 def impact_site(site):
-    if site not in ("A", "B", "C"):
-        raise services.SafeNestError("site must be A, B or C")
+    if site not in config.SITES:
+        raise services.SafeNestError("site must be LHR, KHI or CLD")
     return jsonify(services.impact("site", site))
 
 

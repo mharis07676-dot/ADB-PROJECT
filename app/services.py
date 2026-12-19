@@ -90,7 +90,7 @@ def start_job(job_id, scheduled_at):
     return _call("ingest", go)
 
 
-def finish_job(job_id, scheduled_at, status="succeeded"):
+def finish_job(job_id, scheduled_at, status="success"):
     """Close a job that produced no snapshot (e.g. a log job with nothing to keep)."""
     def go():
         with db.tx() as cur:
@@ -214,7 +214,8 @@ def start_restore(restore_id):
     return _call("restore", go)
 
 
-def finish_restore(restore_id, outcome="completed", actor=None):
+def finish_restore(restore_id, outcome="done", actor=None):
+    outcome = "done" if outcome == "completed" else outcome      # accept the old spelling
     def go():
         with db.tx("restore", actor=actor) as cur:
             cur.execute("SELECT release_restore_slot(%s, %s) AS ok", (restore_id, outcome))
@@ -229,7 +230,7 @@ def finish_restore(restore_id, outcome="completed", actor=None):
 
 def pending_restores(limit=50):
     return db.all_("SELECT restore_id, snapshot_id, node_id, status, requested_at "
-                   "FROM restore_request WHERE status IN ('reserved','running') "
+                   "FROM restore_request WHERE status IN ('queued','running') "
                    "ORDER BY requested_at LIMIT %s", (limit,), pool="restore")
 
 
@@ -275,16 +276,16 @@ def restore_point(database_id, target_time):
     return _call("ingest", go)
 
 
-def plan_pitr(database_id, target_time, target_site="B", requested_by="operator"):
+def plan_pitr(database_id, target_time, target_site="KHI", requested_by="operator"):
     """Choose the chain, check residency, reserve a slot on the node that holds the
     base backup and record the event (FR5)."""
     plan = restore_point(database_id, target_time)
     if not plan["restorable"]:
         raise NotRestorable("no complete, verified recovery chain for that time")
-    owner = db.one("SELECT c.in_country_only, c.client_id FROM protected_database d "
+    owner = db.one("SELECT c.residency_restricted, c.client_id FROM protected_database d "
                    "JOIN client c ON c.client_id = d.client_id WHERE d.database_id = %s",
                    (database_id,))
-    if owner["in_country_only"] and target_site == "C":
+    if owner["residency_restricted"] and target_site == "CLD":
         raise ResidencyViolation("client data may not leave Lahore/Karachi")
     base = plan["chain"][0]
     slot = reserve_restore(base["snapshot_id"], actor=requested_by)
@@ -339,11 +340,13 @@ def _patroni(site, path, method="GET", body=None, timeout=4):
         return None
 
 
-def trigger_switchover(to_site="B", requested_by="operator"):
+def trigger_switchover(to_site="KHI", requested_by="operator"):
     """Planned switchover through Patroni's REST API (needs the HA stack)."""
-    from_site = "A" if to_site == "B" else "B"
-    leader = {"A": "lahore", "B": "karachi"}[from_site]
-    cand = {"A": "lahore", "B": "karachi"}[to_site]
+    if to_site not in ("LHR", "KHI"):
+        raise SafeNestError("to_site must be LHR or KHI")
+    from_site = "LHR" if to_site == "KHI" else "KHI"
+    leader = {"LHR": "lahore", "KHI": "karachi"}[from_site]
+    cand = {"LHR": "lahore", "KHI": "karachi"}[to_site]
     started = now()
     res = _patroni(from_site, "/switchover", "POST", {"leader": leader, "candidate": cand})
     if res is None:
@@ -358,7 +361,7 @@ def trigger_switchover(to_site="B", requested_by="operator"):
 def cluster_status():
     """Where is the primary, who is replicating (and synchronously?), cloud lag."""
     out = {"patroni": {}, "replication": [], "cloud": None}
-    for site in ("A", "B"):
+    for site in ("LHR", "KHI"):
         r = _patroni(site, "/patroni")
         if r:
             out["patroni"][site] = {"http": r[0], "role": r[1].get("role"),
@@ -374,13 +377,13 @@ def cluster_status():
             "synchronous_standby_names"]
     except psycopg2.Error as e:
         out["error"] = str(e).splitlines()[0]
-    if config.SITE_DSNS.get("C"):
+    if config.SITE_DSNS.get("CLD"):
         try:
-            with db.connect(config.SITE_DSNS["C"]) as c, c.cursor() as cur:
+            with db.connect(config.SITE_DSNS["CLD"]) as c, c.cursor() as cur:
                 cur.execute("SELECT subname, subenabled FROM pg_subscription")
                 subs = cur.fetchall()
                 cur.execute("SELECT (SELECT count(*) FROM client), "
-                            "(SELECT count(*) FROM client WHERE in_country_only)")
+                            "(SELECT count(*) FROM client WHERE residency_restricted)")
                 n, restricted = cur.fetchone()
             out["cloud"] = {"subscriptions": [list(s) for s in subs], "clients": n,
                             "restricted_clients_in_cloud": restricted}
@@ -426,7 +429,7 @@ def tenant_databases(client_id, limit=50):
     with db.tx(readonly=True) as cur:
         cur.execute("SET LOCAL ROLE tenant_app")
         cur.execute("SELECT set_config('app.client_id', %s, true)", (str(client_id),))
-        cur.execute("SELECT database_id, engine, size_bytes, rpo_seconds, rto_seconds "
+        cur.execute("SELECT database_id, engine, size_gb, rpo_min, rto_min "
                     "FROM protected_database ORDER BY database_id LIMIT %s", (limit,))
         dbs = cur.fetchall()
         cur.execute("SELECT count(*) AS n FROM backup_job")
@@ -447,7 +450,8 @@ def ingest_telemetry(events):
 
 
 def audit_trail(limit=50):
-    return db.all_("SELECT audit_id, event_time, actor, action, object_type, object_id, details "
+    return db.all_("SELECT audit_id, changed_at, changed_by, action, object_type, object_id, "
+                   "restore_id, old_status, new_status, details "
                    "FROM audit_log ORDER BY audit_id DESC LIMIT %s", (limit,))
 
 
@@ -462,7 +466,7 @@ def overview():
         " (SELECT count(*) FROM restore_request) AS restores,"
         " (SELECT count(*) FROM failover_event) AS failovers,"
         " (SELECT count(*) FROM replica) AS replicas")
-    nodes = db.all_("SELECT node_id, site, status, free_slots, max_slots, used_bytes, capacity_bytes "
+    nodes = db.all_("SELECT node_id, site, status, free_slots, total_slots, used_bytes, capacity_bytes "
                     "FROM storage_node ORDER BY node_id")
     jobs = {r["status"]: r["n"] for r in db.all_(
         "SELECT status, count(*) AS n FROM backup_job "

@@ -107,7 +107,7 @@
     <form style="margin-top:10px" onsubmit="return false">
       <label>Restore id<input id="rid" type="number"></label>
       <button class="act alt" onclick="restoreAct('start')">Start</button>
-      <button class="act" onclick="restoreAct('finish','completed')">Complete</button>
+      <button class="act" onclick="restoreAct('finish','done')">Complete</button>
       <button class="act alt" onclick="restoreAct('finish','failed')">Fail</button></form><pre id="rActOut">-</pre></div>
 </section>
 
@@ -136,7 +136,7 @@
     <button class="act">Plan PITR</button></form><pre id="pitrOut">-</pre></div>
   <h2>Planned switchover (Patroni)</h2>
   <div class="card"><form onsubmit="return go(event,'/api/failover','foOut',['to_site'])">
-    <label>Make primary<select name="to_site"><option value="B">B &mdash; Karachi</option><option value="A">A &mdash; Lahore</option></select></label>
+    <label>Make primary<select name="to_site"><option value="KHI">KHI &mdash; Karachi</option><option value="LHR">LHR &mdash; Lahore</option></select></label>
     <button class="act">Switch over</button></form><pre id="foOut">-</pre></div>
   <h2>Recent failover / PITR events</h2>
   <div class="card"><button class="act alt" onclick="loadFailovers()">Refresh</button><div class="scroll"><table id="fo"></table></div></div>
@@ -212,7 +212,7 @@ async function report(ev) { ev.preventDefault(); show("repOut", await api("/api/
 async function tenant() { show("repOut", await api(`/api/tenant/${$("#rcid").value}/databases`)); }
 async function loadRestoreSla() { table("#rsla", await api("/api/reports/restore-sla")); }
 async function loadTele() { const s = await api("/api/telemetry/stats"); $("#tbackend").textContent = s.backend; $("#tstats").textContent = JSON.stringify(s, null, 2); }
-async function loadAudit() { table("#audit", await api("/api/audit?limit=60"), ["audit_id","event_time","actor","action","object_type","object_id","details"]); }
+async function loadAudit() { table("#audit", await api("/api/audit?limit=60"), ["audit_id","changed_at","changed_by","action","object_type","object_id","restore_id","old_status","new_status","details"]); }
 async function loadCluster() { $("#cluster").textContent = JSON.stringify(await api("/api/cluster"), null, 2); }
 async function loadOverview() {
   const o = await api("/api/overview"), h = await api("/api/health");
@@ -223,10 +223,10 @@ async function loadOverview() {
     verified_snapshots: "Verified snapshots", restores: "Restore requests", failovers: "Failover events", replicas: "Replicas (graph)" };
   $("#counts").innerHTML = Object.entries(labels).map(([k, l]) => `<div class="card"><h3>${l}</h3><div class="big">${fmt(c[k])}</div></div>`).join("") +
     `<div class="card"><h3>Jobs last 24 h</h3>${Object.entries(o.jobs_24h).map(([s, n]) => `<div>${s}: <b>${fmt(n)}</b></div>`).join("") || "<span class='mute'>none</span>"}</div>`;
-  const names = { A: "A - Lahore (primary)", B: "B - Karachi (sync standby)", C: "C - Cloud (off-site)" };
+  const names = { LHR: "LHR - Lahore (primary)", KHI: "KHI - Karachi (sync standby)", CLD: "CLD - Cloud (row-filtered replica)" };
   $("#sites").innerHTML = "<tr><th>Site</th><th>Nodes</th><th>Free restore slots</th><th>Used / capacity</th><th></th></tr>" + o.sites.map(s =>
     `<tr><td>${names[s.site]}</td><td>${s.nodes}</td><td>${s.free_slots}</td><td>${gb(+s.used)} / ${gb(+s.cap)}</td><td><div class="bar"><i style="width:${(100 * s.used / s.cap).toFixed(0)}%"></i></div></td></tr>`).join("");
-  table("#nodes", o.nodes.map(n => ({ node: n.node_id, site: n.site, status: n.status, "free slots": `${n.free_slots}/${n.max_slots}`, used: gb(+n.used_bytes), capacity: gb(+n.capacity_bytes) })));
+  table("#nodes", o.nodes.map(n => ({ node: n.node_id, site: n.site, status: n.status, "free slots": `${n.free_slots}/${n.total_slots}`, used: gb(+n.used_bytes), capacity: gb(+n.capacity_bytes) })));
 }
 document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => {
   document.querySelectorAll("#tabs button,section").forEach(e => e.classList.remove("on"));

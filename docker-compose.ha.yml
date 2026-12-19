@@ -117,9 +117,9 @@ services:
       - cloud-data:/var/lib/postgresql/data
       # same schema, no publication (04); the subscription is created last
       - ./sql/01_schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
-      - ./sql/02_functions.sql:/docker-entrypoint-initdb.d/02_functions.sql:ro
-      - ./sql/03_security.sql:/docker-entrypoint-initdb.d/03_security.sql:ro
-      - ./sql/05_reports.sql:/docker-entrypoint-initdb.d/05_reports.sql:ro
+      - ./sql/03_programs.sql:/docker-entrypoint-initdb.d/03_programs.sql:ro
+      - ./sql/04_security.sql:/docker-entrypoint-initdb.d/04_security.sql:ro
+      - ./sql/13_reports.sql:/docker-entrypoint-initdb.d/13_reports.sql:ro
       - ./docker/cloud_subscribe.sh:/docker-entrypoint-initdb.d/99_subscribe.sh:ro
       - ./docker/resubscribe_cloud.sh:/resubscribe_cloud.sh:ro
 

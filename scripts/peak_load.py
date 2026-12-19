@@ -70,23 +70,23 @@ def run_peak(jobs=20000, restores=300, window_seconds=7200, batch_size=250, inge
     # ---- prepare "hot" nodes: few slots, many verified snapshots, nobody restoring there now
     hot = db.all_(
         "SELECT s.node_id, count(*) AS n FROM snapshot s JOIN storage_node n USING (node_id) "
-        "WHERE s.verified AND s.expires_at > now() AND n.status = 'online' AND n.site IN ('A','B') "
+        "WHERE s.verified AND s.expires_at > now() AND n.status = 'online' AND n.site IN ('LHR','KHI') "
         "  AND NOT EXISTS (SELECT 1 FROM restore_request r WHERE r.node_id = s.node_id "
-        "                  AND r.status IN ('reserved','running')) "
+        "                  AND r.status IN ('queued','running')) "
         "GROUP BY s.node_id ORDER BY n DESC LIMIT %s", (hot_nodes,))
     hot_ids = [h["node_id"] for h in hot]
     if not hot_ids:
         raise RuntimeError("no suitable storage nodes - run scripts.generate_data first")
-    saved = db.all_("SELECT node_id, free_slots, max_slots FROM storage_node WHERE node_id = ANY(%s)",
+    saved = db.all_("SELECT node_id, free_slots, total_slots FROM storage_node WHERE node_id = ANY(%s)",
                     (hot_ids,))
-    db.one("WITH u AS (UPDATE storage_node SET max_slots = %s, free_slots = %s "
+    db.one("WITH u AS (UPDATE storage_node SET total_slots = %s, free_slots = %s "
            "WHERE node_id = ANY(%s) RETURNING 1) SELECT count(*) FROM u",
            (slots_per_hot_node, slots_per_hot_node, hot_ids))
     snaps = [r["snapshot_id"] for r in db.all_(
         "SELECT snapshot_id FROM snapshot WHERE node_id = ANY(%s) AND verified AND expires_at > now() "
         "ORDER BY random() LIMIT %s", (hot_ids, restores))]
     all_nodes = [r["node_id"] for r in db.all_(
-        "SELECT node_id FROM storage_node WHERE site IN ('A','B') AND status = 'online'")]
+        "SELECT node_id FROM storage_node WHERE site IN ('LHR','KHI') AND status = 'online'")]
     before = db.one("SELECT (SELECT count(*) FROM backup_job) AS jobs,"
                     " (SELECT count(*) FROM restore_request) AS restores,"
                     " (SELECT COALESCE(max(job_id), 0) FROM backup_job) AS max_job")
@@ -144,7 +144,7 @@ def run_peak(jobs=20000, restores=300, window_seconds=7200, batch_size=250, inge
                 restore_wait.append(r["waited_s"])
             services.start_restore(r["restore_id"])
             time.sleep(random.uniform(0.05, 0.15))       # the restore itself
-            services.finish_restore(r["restore_id"], "completed")
+            services.finish_restore(r["restore_id"], "done")
             with lock:
                 lat_restore.append(time.perf_counter() - t0)
             bump("restores_ok")
@@ -187,19 +187,19 @@ def run_peak(jobs=20000, restores=300, window_seconds=7200, batch_size=250, inge
     after = db.one("SELECT (SELECT count(*) FROM backup_job) AS jobs,"
                    " (SELECT count(*) FROM restore_request) AS restores")
     leftover = db.one("SELECT count(*) AS n FROM restore_request "
-                      "WHERE status IN ('reserved','running') AND node_id = ANY(%s)", (hot_ids,))["n"]
-    slots = db.all_("SELECT node_id, free_slots, max_slots FROM storage_node WHERE node_id = ANY(%s)",
+                      "WHERE status IN ('queued','running') AND node_id = ANY(%s)", (hot_ids,))["n"]
+    slots = db.all_("SELECT node_id, free_slots, total_slots FROM storage_node WHERE node_id = ANY(%s)",
                     (hot_ids,))
-    slots_ok = all(s["free_slots"] == s["max_slots"] for s in slots)
+    slots_ok = all(s["free_slots"] == s["total_slots"] for s in slots)
     unfinished = db.one("SELECT count(*) AS n FROM backup_job WHERE job_id > %s "
                         "AND status IN ('queued','running')", (before["max_job"],))["n"]
     consistency = consistency_check()
 
     # restore the hot nodes to their original slot configuration
     for s in saved:
-        db.one("WITH u AS (UPDATE storage_node SET max_slots = %s, free_slots = %s "
+        db.one("WITH u AS (UPDATE storage_node SET total_slots = %s, free_slots = %s "
                "WHERE node_id = %s RETURNING 1) SELECT count(*) FROM u",
-               (s["max_slots"], s["free_slots"], s["node_id"]))
+               (s["total_slots"], s["free_slots"], s["node_id"]))
 
     result.update({
         "wall_seconds": round(wall, 2),

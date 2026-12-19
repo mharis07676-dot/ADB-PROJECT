@@ -6,7 +6,8 @@ When MONGO_URI is not set (or MongoDB is unreachable) the same interface is
 served from a PostgreSQL table so the project still runs on a single database.
 """
 import datetime as dt
-import uuid
+import hashlib
+import secrets
 
 from . import config, db
 
@@ -17,11 +18,25 @@ def _parse(ts):
     return dt.datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
 
 
+def event_key(value=None):
+    """event_id is a 62-bit integer (report 6.1: event_id: 812345). Agents normally send their
+    own id; a string that is not a number is mapped to a stable integer, so a retry of the same
+    text is still recognised as a duplicate."""
+    if value is None:
+        return secrets.randbits(62)
+    if isinstance(value, int):
+        return value
+    s = str(value)
+    if s.lstrip("-").isdigit():
+        return int(s)
+    return int.from_bytes(hashlib.sha1(s.encode()).digest()[:8], "big") >> 2
+
+
 def new_event(client_id, database_id, type_, event_time=None, received_time=None, details=None,
               event_id=None):
     now = dt.datetime.now(dt.timezone.utc)
     return {
-        "event_id": event_id or str(uuid.uuid4()),
+        "event_id": event_key(event_id),
         "client_id": client_id,
         "database_id": database_id,
         "type": type_,
@@ -37,9 +52,11 @@ class MongoStore:
     def __init__(self, uri, dbname):
         import pymongo
         self._pymongo = pymongo
-        self.client = pymongo.MongoClient(uri, serverSelectionTimeoutMS=2500)
+        from pymongo.read_concern import ReadConcern
+        # report 5.2: N=3, W=2, R=2 -> majority write concern and majority read concern
+        self.client = pymongo.MongoClient(uri, serverSelectionTimeoutMS=2500, w="majority")
         self.client.admin.command("ping")
-        self.col = self.client[dbname]["telemetry"]
+        self.col = self.client[dbname].get_collection("events", read_concern=ReadConcern("majority"))
         self.col.create_index("event_id", unique=True)
         self.col.create_index([("client_id", 1), ("event_time", -1)])
 
