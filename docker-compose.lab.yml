@@ -1,0 +1,62 @@
+# SafeNest - single-node LAB for the report's SQL / index / concurrency / PITR / MongoDB / MySQL experiments.
+#
+#   docker compose -f docker-compose.lab.yml up -d
+#   (see README, "Lab scripts" - each script prints what it measured)
+#
+# pg-lab     PostgreSQL 16 with WAL archiving (needed for point-in-time recovery) on localhost:15433
+# mongo-*    3-member in-country replica set rs0 (N=3, W=2 / R=2) on localhost:27117
+# mysql-lab  MySQL 8 for the dirty-read demonstration (PostgreSQL never exposes dirty reads)
+name: safenest-lab
+
+services:
+  pg-lab:
+    image: postgres:16
+    container_name: safenest-pg-lab
+    command: ["postgres", "-c", "wal_level=logical", "-c", "max_wal_senders=10", "-c", "max_replication_slots=10",
+              "-c", "shared_buffers=512MB", "-c", "max_wal_size=4GB", "-c", "archive_mode=on",
+              "-c", "archive_command=test ! -f /wal_archive/%f && cp %p /wal_archive/%f",
+              "-c", "log_lock_waits=on", "-c", "deadlock_timeout=1s"]
+    environment: {POSTGRES_USER: safenest, POSTGRES_PASSWORD: safenest, POSTGRES_DB: safenest}
+    ports: ["15433:5432"]
+    volumes:
+      - labpg:/var/lib/postgresql/data
+      - labwal:/wal_archive
+      - ./sql:/sql:ro
+      - ./scripts:/lab_scripts:ro
+      - ./evidence:/evidence
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U safenest -d safenest"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+
+  mongo-1: &mongo
+    image: mongo:7
+    container_name: safenest-lab-mongo-1
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all", "--port", "27017"]
+    ports: ["27117:27017"]
+    volumes: [labmongo1:/data/db, ./scripts:/lab_scripts:ro]
+  mongo-2:
+    <<: *mongo
+    container_name: safenest-lab-mongo-2
+    ports: ["27118:27017"]
+    volumes: [labmongo2:/data/db]
+  mongo-3:
+    <<: *mongo
+    container_name: safenest-lab-mongo-3
+    ports: ["27119:27017"]
+    volumes: [labmongo3:/data/db]
+
+  mysql-lab:
+    image: mysql:8
+    container_name: safenest-lab-mysql
+    environment: {MYSQL_ROOT_PASSWORD: safenest, MYSQL_DATABASE: safenest}
+    ports: ["13306:3306"]
+    volumes: [./sql:/sql:ro]
+
+volumes:
+  labpg:
+  labwal:
+  labmongo1:
+  labmongo2:
+  labmongo3:

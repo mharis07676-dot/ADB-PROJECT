@@ -1,0 +1,157 @@
+Pager usage is off.
+psql:/sql/07_index_study.sql:8: NOTICE:  extension "pageinspect" already exists, skipping
+CREATE EXTENSION
+CREATE EXTENSION
+psql:/sql/07_index_study.sql:9: NOTICE:  extension "pgstattuple" already exists, skipping
+VACUUM
+#### 3.5a height / fan-out of the production index (database_id, scheduled_at DESC)
+ estimated_fanout | estimated_leaf_pages_1_5m | estimated_leaf_pages_one_month 
+------------------+---------------------------+--------------------------------
+              262 |                      5726 |                            478
+(1 row)
+
+                 partition_index                 | btree_level | leaf_pages | internal_pages | root_block_no |    size    
+-------------------------------------------------+-------------+------------+----------------+---------------+------------
+ backup_job_2026_06_database_id_scheduled_at_idx |           0 |          0 |              0 |             0 | 8192 bytes
+ backup_job_2026_07_database_id_scheduled_at_idx |           0 |          0 |              0 |             0 | 8192 bytes
+ backup_job_2026_08_database_id_scheduled_at_idx |           2 |        607 |              4 |           378 | 4896 kB
+ backup_job_2026_09_database_id_scheduled_at_idx |           2 |       1954 |              8 |           377 | 15 MB
+ backup_job_2026_10_database_id_scheduled_at_idx |           2 |       2007 |              8 |           379 | 16 MB
+ backup_job_2026_11_database_id_scheduled_at_idx |           2 |       1965 |              9 |           377 | 15 MB
+ backup_job_2026_12_database_id_scheduled_at_idx |           2 |       1696 |              7 |           378 | 13 MB
+ backup_job_2027_01_database_id_scheduled_at_idx |           0 |          0 |              0 |             0 | 8192 bytes
+ backup_job_2027_02_database_id_scheduled_at_idx |           0 |          0 |              0 |             0 | 8192 bytes
+ backup_job_2027_03_database_id_scheduled_at_idx |           0 |          0 |              0 |             0 | 8192 bytes
+(10 rows)
+
+(level 0 = a single leaf; level 2 = root + one internal level + leaves = 3 levels)
+          scope          | leaf_pages | internal_pages | size  
+-------------------------+------------+----------------+-------
+ sum over all partitions |       8229 |             36 | 65 MB
+(1 row)
+
+
+#### 3.5b equality lookup on snapshot(checksum): B-tree versus hash
+BEGIN
+CREATE TABLE
+CREATE FUNCTION
+SAVEPOINT
+CREATE INDEX
+---- B-tree
+                                                             QUERY PLAN                                                             
+------------------------------------------------------------------------------------------------------------------------------------
+ Index Scan using idx_snap_checksum_btree on snapshot  (cost=0.55..8.57 rows=1 width=136) (actual time=0.021..0.021 rows=1 loops=1)
+   Index Cond: (checksum = '4883fce0f612760a9c455ea4f071b46ea51833831e9227465b5a1979693ed870'::bpchar)
+   Buffers: shared hit=1 read=4
+ Planning:
+   Buffers: shared hit=38 read=1
+ Planning Time: 0.185 ms
+ Execution Time: 0.054 ms
+(7 rows)
+
+ROLLBACK
+INSERT 0 1
+SAVEPOINT
+CREATE INDEX
+---- hash
+                                                            QUERY PLAN                                                             
+-----------------------------------------------------------------------------------------------------------------------------------
+ Index Scan using idx_snap_checksum_hash on snapshot  (cost=0.00..8.02 rows=1 width=136) (actual time=0.012..0.013 rows=1 loops=1)
+   Index Cond: (checksum = '4883fce0f612760a9c455ea4f071b46ea51833831e9227465b5a1979693ed870'::bpchar)
+   Buffers: shared hit=3
+ Planning:
+   Buffers: shared hit=6
+ Planning Time: 0.094 ms
+ Execution Time: 0.024 ms
+(7 rows)
+
+ROLLBACK
+INSERT 0 1
+ variant | median_lookup_ms |   buffers    
+---------+------------------+--------------
+ btree   |            0.006 | hit=5 read=0
+ hash    |            0.002 | hit=2 read=0
+(2 rows)
+
+ btree_index_size | hash_index_size | btree_level_bt_metap 
+------------------+-----------------+----------------------
+ 73 MB            | 26 MB           |                    3
+(1 row)
+
+A hash index answers equality only (no range, no ORDER BY); a B-tree serves both.
+range query on the hash column cannot use the hash index:
+SAVEPOINT
+CREATE INDEX
+                                                     QUERY PLAN                                                      
+---------------------------------------------------------------------------------------------------------------------
+ Finalize Aggregate
+   ->  Gather
+         Workers Planned: 2
+         ->  Partial Aggregate
+               ->  Parallel Seq Scan on snapshot
+                     Filter: (checksum > '4883fce0f612760a9c455ea4f071b46ea51833831e9227465b5a1979693ed870'::bpchar)
+(6 rows)
+
+ROLLBACK
+ROLLBACK
+
+#### 3.6 an index we expect to reject: backup_job(status, bytes)
+BEGIN
+SET
+CREATE TABLE
+INSERT 0 100000
+ROLLBACK
+BEGIN
+SET
+CREATE TABLE
+DO
+TRUNCATE TABLE
+CREATE INDEX
+ANALYZE
+---- plan of the report query WITH the index
+                                                             QUERY PLAN                                                             
+------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate (actual rows=1 loops=1)
+   ->  Append (actual rows=2668 loops=1)
+         ->  Seq Scan on backup_job_2026_06 backup_job_1 (actual rows=0 loops=1)
+               Filter: ((bytes > '5000000000'::bigint) AND (status = 'success'::text))
+         ->  Seq Scan on backup_job_2026_07 backup_job_2 (actual rows=0 loops=1)
+               Filter: ((bytes > '5000000000'::bigint) AND (status = 'success'::text))
+         ->  Index Only Scan using backup_job_2026_08_status_bytes_idx on backup_job_2026_08 backup_job_3 (actual rows=222 loops=1)
+               Index Cond: ((status = 'success'::text) AND (bytes > '5000000000'::bigint))
+               Heap Fetches: 0
+         ->  Index Only Scan using backup_job_2026_09_status_bytes_idx on backup_job_2026_09 backup_job_4 (actual rows=664 loops=1)
+               Index Cond: ((status = 'success'::text) AND (bytes > '5000000000'::bigint))
+               Heap Fetches: 0
+         ->  Index Only Scan using backup_job_2026_10_status_bytes_idx on backup_job_2026_10 backup_job_5 (actual rows=728 loops=1)
+               Index Cond: ((status = 'success'::text) AND (bytes > '5000000000'::bigint))
+               Heap Fetches: 0
+         ->  Index Only Scan using backup_job_2026_11_status_bytes_idx on backup_job_2026_11 backup_job_6 (actual rows=656 loops=1)
+               Index Cond: ((status = 'success'::text) AND (bytes > '5000000000'::bigint))
+               Heap Fetches: 0
+         ->  Index Only Scan using backup_job_2026_12_status_bytes_idx on backup_job_2026_12 backup_job_7 (actual rows=398 loops=1)
+               Index Cond: ((status = 'success'::text) AND (bytes > '5000000000'::bigint))
+               Heap Fetches: 0
+         ->  Seq Scan on backup_job_2027_01 backup_job_8 (actual rows=0 loops=1)
+               Filter: ((bytes > '5000000000'::bigint) AND (status = 'success'::text))
+         ->  Seq Scan on backup_job_2027_02 backup_job_9 (actual rows=0 loops=1)
+               Filter: ((bytes > '5000000000'::bigint) AND (status = 'success'::text))
+         ->  Seq Scan on backup_job_2027_03 backup_job_10 (actual rows=0 loops=1)
+               Filter: ((bytes > '5000000000'::bigint) AND (status = 'success'::text))
+         ->  Seq Scan on backup_job_default backup_job_11 (actual rows=0 loops=1)
+               Filter: ((bytes > '5000000000'::bigint) AND (status = 'success'::text))
+ Planning Time: 0.623 ms
+ Execution Time: 0.399 ms
+(31 rows)
+
+DO
+INSERT 0 100000
+            measure             | without_index | with_index |     delta     
+--------------------------------+---------------+------------+---------------
+ insert 100,000 rows (ms)       |           468 |        653 | 39.5 % slower
+ report query (ms, median of 5) |          40.7 |        0.5 | 98.8 % faster
+ index size (all partitions)    |               |            | 48 MB
+(3 rows)
+
+ROLLBACK
+Decision rule from the report: reject if the daily write penalty outweighs the time saved (inserts are the heaviest write path, O1).

@@ -1,0 +1,63 @@
+Pager usage is off.
+CREATE EXTENSION
+psql:/sql/10_distributed_query.sql:18: NOTICE:  extension "postgres_fdw" already exists, skipping
+psql:/sql/10_distributed_query.sql:19: NOTICE:  drop cascades to 6 other objects
+DETAIL:  drop cascades to foreign table fdw.backup_job_lhr
+drop cascades to foreign table fdw.snapshot_lhr
+drop cascades to foreign table fdw.backup_job_khi
+drop cascades to foreign table fdw.snapshot_khi
+drop cascades to foreign table fdw.backup_job_cld
+drop cascades to foreign table fdw.snapshot_cld
+DROP SCHEMA
+CREATE SCHEMA
+psql:/sql/10_distributed_query.sql:34: NOTICE:  drop cascades to user mapping for safenest on server srv_lhr
+psql:/sql/10_distributed_query.sql:34: NOTICE:  drop cascades to user mapping for safenest on server srv_khi
+psql:/sql/10_distributed_query.sql:34: NOTICE:  drop cascades to user mapping for safenest on server srv_cld
+DO
+CREATE TABLE
+SELECT 6675
+ reference_rows 
+----------------
+           6675
+(1 row)
+
+DO
+DO
+DO
+UPDATE 3
+#### O9 - three strategies. lab_ms = loopback wall clock; est_wan_s = the report formula with the measured bytes
+              strategy              | rows_returned | data_moved | bytes_moved | round_trips | lab_ms | est_wan_s 
+------------------------------------+---------------+------------+-------------+-------------+--------+-----------
+ A ship whole fragments             |          6675 | 278 MB     |   291020820 |           2 |   6129 |     23.48
+ B semijoin (ids out, matches back) |          6675 | 738 kB     |      755885 |           2 |    205 |      0.26
+ C fragment-wise join, ship results |          6675 | 527 kB     |      539917 |           1 |     67 |      0.14
+(3 rows)
+
+
+#### Strategy C with EXPLAIN (ANALYZE, VERBOSE): look at "Remote SQL" (join pushed down) and the rows of each Foreign Scan
+                                                                                                                  QUERY PLAN                                                                                                                   
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ GroupAggregate (actual time=46.581..48.784 rows=6675 loops=1)
+   Output: j.database_id, max(j.scheduled_at)
+   Group Key: j.database_id
+   ->  Sort (actual time=46.571..47.298 rows=13498 loops=1)
+         Output: j.database_id, j.scheduled_at
+         Sort Key: j.database_id
+         Sort Method: quicksort  Memory: 912kB
+         ->  Append (actual time=17.758..45.033 rows=13498 loops=1)
+               ->  Foreign Scan (actual time=17.757..17.931 rows=5576 loops=1)
+                     Output: j.database_id, j.scheduled_at
+                     Relations: (fdw.snapshot_lhr s) INNER JOIN (fdw.backup_job_lhr j)
+                     Remote SQL: SELECT r2.database_id, r2.scheduled_at FROM (lhr.snapshot r1 INNER JOIN lhr.backup_job r2 ON (((r1.job_id = r2.job_id)) AND ((r2.scheduled_at = r1.scheduled_at)) AND (r1.verified) AND ((r1.node_id = 17))))
+               ->  Foreign Scan (actual time=14.980..15.117 rows=4334 loops=1)
+                     Output: j_1.database_id, j_1.scheduled_at
+                     Relations: (fdw.snapshot_khi s_1) INNER JOIN (fdw.backup_job_khi j_1)
+                     Remote SQL: SELECT r2.database_id, r2.scheduled_at FROM (khi.snapshot r1 INNER JOIN khi.backup_job r2 ON (((r1.job_id = r2.job_id)) AND ((r2.scheduled_at = r1.scheduled_at)) AND (r1.verified) AND ((r1.node_id = 17))))
+               ->  Foreign Scan (actual time=11.280..11.393 rows=3588 loops=1)
+                     Output: j_2.database_id, j_2.scheduled_at
+                     Relations: (fdw.snapshot_cld s_2) INNER JOIN (fdw.backup_job_cld j_2)
+                     Remote SQL: SELECT r2.database_id, r2.scheduled_at FROM (cld.snapshot r1 INNER JOIN cld.backup_job r2 ON (((r1.job_id = r2.job_id)) AND ((r2.scheduled_at = r1.scheduled_at)) AND (r1.verified) AND ((r1.node_id = 17))))
+ Planning Time: 7.230 ms
+ Execution Time: 49.249 ms
+(22 rows)
+

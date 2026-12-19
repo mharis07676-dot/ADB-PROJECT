@@ -1,0 +1,71 @@
+Pager usage is off.
+Timing is on.
+DROP SCHEMA
+Time: 0.360 ms
+psql:/sql/09_fragmentation.sql:17: NOTICE:  schema "lhr" does not exist, skipping
+psql:/sql/09_fragmentation.sql:18: NOTICE:  schema "khi" does not exist, skipping
+DROP SCHEMA
+Time: 0.260 ms
+DROP SCHEMA
+Time: 0.128 ms
+psql:/sql/09_fragmentation.sql:19: NOTICE:  schema "cld" does not exist, skipping
+CREATE SCHEMA
+Time: 1.970 ms
+CREATE SCHEMA
+Time: 1.104 ms
+CREATE SCHEMA
+Time: 1.103 ms
+DO
+Time: 5076.527 ms (00:05.077)
+SELECT 5000
+Time: 5.811 ms
+ALTER TABLE
+Time: 4.525 ms
+ANALYZE
+Time: 7.846 ms
+
+#### Completeness + disjointness: both numbers in each row must match
+         t          | original | distinct_in_fragments | sum_of_fragments 
+--------------------+----------+-----------------------+------------------
+ client             |     5000 |                  5000 |             5000
+ protected_database |    20000 |                 20000 |            20000
+ backup_job         |  1500000 |                       |          1500000
+ snapshot           |   800000 |                       |           800000
+(4 rows)
+
+Time: 285.652 ms
+ fragment | snapshots 
+----------+-----------
+ cld      |    220850
+ khi      |    251640
+ lhr      |    327510
+(3 rows)
+
+Time: 33.755 ms
+#### Reconstruction: client = client_identity JOIN (client_ops_L UNION ALL client_ops_K UNION ALL client_ops_C); must return 0
+ rows_lost_by_reconstruction 
+-----------------------------
+                           0
+(1 row)
+
+Time: 4.486 ms
+ rows_invented_by_reconstruction 
+---------------------------------
+                               0
+(1 row)
+
+Time: 4.491 ms
+#### Reconstruction of the derived tables (union of the three fragments) - both EXCEPT directions must return 0
+ snapshot_missing | snapshot_extra | job_missing 
+------------------+----------------+-------------
+                0 |              0 |           0
+(1 row)
+
+Time: 3139.724 ms (00:03.140)
+#### Allocation rule: no restricted fragment lives in the cloud (restricted clients are PB or SD only)
+ restricted_clients_in_cld | restricted_databases_in_cld | restricted_jobs_in_cld | restricted_snapshots_in_cld 
+---------------------------+-----------------------------+------------------------+-----------------------------
+                         0 |                           0 |                      0 |                           0
+(1 row)
+
+Time: 41.412 ms

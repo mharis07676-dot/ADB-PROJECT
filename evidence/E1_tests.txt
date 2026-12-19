@@ -1,0 +1,102 @@
+BEGIN
+SET
+
+== T1  reserve with a verified snapshot  -> request inserted, free_slots - 1
+SAVEPOINT
+CALL
+ free_before | free_after | rows_inserted 
+-------------+------------+---------------
+          19 |         18 |             1
+(1 row)
+
+
+== T2  reserve an UNVERIFIED snapshot  -> error, no change
+SAVEPOINT
+psql:/sql/05_tests.sql:32: ERROR:  snapshot 13 is missing or unverified
+ROLLBACK
+ free_before | free_after 
+-------------+------------
+          19 |         19
+(1 row)
+
+
+== T3  reserve when free_slots = 0  -> error "no free restore slot", no row inserted
+UPDATE 1
+SAVEPOINT
+psql:/sql/05_tests.sql:43: ERROR:  no free restore slot on node 12
+ROLLBACK
+ rows_inserted 
+---------------
+             0
+(1 row)
+
+UPDATE 1
+
+== T4  register a snapshot for a SUCCESSFUL job -> snapshot row, used_bytes + 5 GB, amount_due + 0.10
+UPDATE 1
+SAVEPOINT
+CALL
+ snapshot_rows | used_bytes_delta | amount_due_delta 
+---------------+------------------+------------------
+             1 |       5000000000 |             0.10
+(1 row)
+
+
+== T5  register for a MISSING job -> error, no change
+SAVEPOINT
+psql:/sql/05_tests.sql:67: ERROR:  job 999999999 did not succeed or does not exist
+ROLLBACK
+ snapshot_rows_with_id_minus_1 
+-------------------------------
+                             0
+(1 row)
+
+
+== T5b register for a job that did NOT succeed -> error
+SAVEPOINT
+psql:/sql/05_tests.sql:75: ERROR:  job 6 did not succeed or does not exist
+ROLLBACK
+
+== T6  set usage above quota -> t_quota raises, update rolled back
+SAVEPOINT
+psql:/sql/05_tests.sql:82: ERROR:  quota exceeded for client 101
+ROLLBACK
+ unchanged 
+-----------
+ t
+(1 row)
+
+
+== fn_met_rto and the SLA views
+ met_rto_of_new_restore_so_far 
+-------------------------------
+ 
+(1 row)
+
+UPDATE 1
+ met_rto_after_4_minutes 
+-------------------------
+ t
+(1 row)
+
+ restorable_snapshots_listed 
+-----------------------------
+                      168451
+(1 row)
+
+ unverified_in_restorable_view 
+-------------------------------
+                             0
+(1 row)
+
+
+== E1  audit_log rows written by t_restore_audit during this session
+ audit_id | restore_id | old_status | new_status | changed_by 
+----------+------------+------------+------------+------------
+        1 |      60001 |            | running    | system
+        2 |      60001 | running    | done       | system
+(2 rows)
+
+ROLLBACK
+
+All test changes rolled back.

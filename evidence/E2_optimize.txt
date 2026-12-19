@@ -1,0 +1,679 @@
+Pager usage is off.
+VACUUM
+BEGIN
+SET
+CREATE TABLE
+CREATE FUNCTION
+#### 0. baseline: every tuning index removed (primary / unique keys remain)
+DROP INDEX
+                   remaining_index                   
+-----------------------------------------------------
+ protected_database_pkey
+ backup_job_pkey
+ backup_job_database_id_request_key_scheduled_at_key
+ snapshot_pkey
+ snapshot_job_id_scheduled_at_node_id_key
+ restore_request_pkey
+ idx_restore_snapshot
+(7 rows)
+
+ANALYZE
+#### 1. BASELINE plans
+---- P1
+                                                                                  QUERY PLAN                                                                                   
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Finalize GroupAggregate  (cost=32529.61..32530.37 rows=3 width=11) (actual time=86.972..95.387 rows=3 loops=1)
+   Group Key: c.region
+   Buffers: shared hit=22739
+   ->  Gather Merge  (cost=32529.61..32530.31 rows=6 width=11) (actual time=86.964..95.377 rows=9 loops=1)
+         Workers Planned: 2
+         Workers Launched: 2
+         Buffers: shared hit=22739
+         ->  Sort  (cost=31529.58..31529.59 rows=3 width=11) (actual time=82.031..82.038 rows=3 loops=3)
+               Sort Key: c.region
+               Sort Method: quicksort  Memory: 25kB
+               Buffers: shared hit=22739
+               Worker 0:  Sort Method: quicksort  Memory: 25kB
+               Worker 1:  Sort Method: quicksort  Memory: 25kB
+               ->  Partial HashAggregate  (cost=31529.53..31529.56 rows=3 width=11) (actual time=81.992..82.000 rows=3 loops=3)
+                     Group Key: c.region
+                     Batches: 1  Memory Usage: 24kB
+                     Buffers: shared hit=22723
+                     Worker 0:  Batches: 1  Memory Usage: 24kB
+                     Worker 1:  Batches: 1  Memory Usage: 24kB
+                     ->  Hash Join  (cost=810.50..31307.73 rows=44360 width=3) (actual time=5.217..75.534 rows=35079 loops=3)
+                           Hash Cond: (p.client_id = c.client_id)
+                           Buffers: shared hit=22723
+                           ->  Hash Join  (cost=637.00..31017.69 rows=44360 width=8) (actual time=4.287..65.605 rows=35079 loops=3)
+                                 Hash Cond: (j.database_id = p.database_id)
+                                 Buffers: shared hit=22510
+                                 ->  Parallel Append  (cost=0.00..30264.21 rows=44365 width=8) (actual time=0.021..48.463 rows=35079 loops=3)
+                                       Buffers: shared hit=21949
+                                       ->  Seq Scan on backup_job_2026_06 j_1  (cost=0.00..0.00 rows=1 width=8) (actual time=0.009..0.009 rows=0 loops=1)
+                                             Filter: (status = 'failed'::text)
+                                       ->  Seq Scan on backup_job_2026_07 j_2  (cost=0.00..0.00 rows=1 width=8) (actual time=0.003..0.004 rows=0 loops=1)
+                                             Filter: (status = 'failed'::text)
+                                       ->  Seq Scan on backup_job_2027_01 j_8  (cost=0.00..0.00 rows=1 width=8) (actual time=0.009..0.010 rows=0 loops=1)
+                                             Filter: (status = 'failed'::text)
+                                       ->  Seq Scan on backup_job_2027_02 j_9  (cost=0.00..0.00 rows=1 width=8) (actual time=0.003..0.003 rows=0 loops=1)
+                                             Filter: (status = 'failed'::text)
+                                       ->  Seq Scan on backup_job_2027_03 j_10  (cost=0.00..0.00 rows=1 width=8) (actual time=0.005..0.006 rows=0 loops=1)
+                                             Filter: (status = 'failed'::text)
+                                       ->  Seq Scan on backup_job_default j_11  (cost=0.00..0.00 rows=1 width=8) (actual time=0.002..0.003 rows=0 loops=1)
+                                             Filter: (status = 'failed'::text)
+                                       ->  Parallel Seq Scan on backup_job_2026_10 j_5  (cost=0.00..7700.52 rows=11574 width=8) (actual time=0.009..38.118 rows=27219 loops=1)
+                                             Filter: (status = 'failed'::text)
+                                             Rows Removed by Filter: 360913
+                                             Buffers: shared hit=5679
+                                       ->  Parallel Seq Scan on backup_job_2026_11 j_6  (cost=0.00..7450.75 rows=10770 width=8) (actual time=0.013..39.124 rows=26225 loops=1)
+                                             Filter: (status = 'failed'::text)
+                                             Rows Removed by Filter: 349279
+                                             Buffers: shared hit=5495
+                                       ->  Parallel Seq Scan on backup_job_2026_09 j_4  (cost=0.00..7415.67 rows=11187 width=8) (actual time=0.011..10.714 rows=8776 loops=3)
+                                             Filter: (status = 'failed'::text)
+                                             Rows Removed by Filter: 115811
+                                             Buffers: shared hit=5469
+                                       ->  Parallel Seq Scan on backup_job_2026_12 j_7  (cost=0.00..4595.36 rows=6929 width=8) (actual time=0.004..18.384 rows=16304 loops=1)
+                                             Filter: (status = 'failed'::text)
+                                             Rows Removed by Filter: 215317
+                                             Buffers: shared hit=3389
+                                       ->  Parallel Seq Scan on backup_job_2026_08 j_3  (cost=0.00..2880.10 rows=5504 width=8) (actual time=0.005..9.375 rows=9159 loops=1)
+                                             Filter: (status = 'failed'::text)
+                                             Rows Removed by Filter: 121823
+                                             Buffers: shared hit=1917
+                                 ->  Hash  (cost=387.00..387.00 rows=20000 width=16) (actual time=4.151..4.151 rows=20000 loops=3)
+                                       Buckets: 32768  Batches: 1  Memory Usage: 1194kB
+                                       Buffers: shared hit=561
+                                       ->  Seq Scan on protected_database p  (cost=0.00..387.00 rows=20000 width=16) (actual time=0.012..1.635 rows=20000 loops=3)
+                                             Buffers: shared hit=561
+                           ->  Hash  (cost=111.00..111.00 rows=5000 width=11) (actual time=0.898..0.898 rows=5000 loops=3)
+                                 Buckets: 8192  Batches: 1  Memory Usage: 299kB
+                                 Buffers: shared hit=183
+                                 ->  Seq Scan on client c  (cost=0.00..111.00 rows=5000 width=11) (actual time=0.012..0.397 rows=5000 loops=3)
+                                       Buffers: shared hit=183
+ Planning:
+   Buffers: shared hit=259
+ Planning Time: 0.892 ms
+ Execution Time: 95.465 ms
+(73 rows)
+
+INSERT 0 1
+---- P2
+                                                                     QUERY PLAN                                                                      
+-----------------------------------------------------------------------------------------------------------------------------------------------------
+ HashAggregate  (cost=159761.99..190060.65 rows=848031 width=48) (actual time=551.673..626.016 rows=98959 loops=1)
+   Group Key: backup_job.database_id, (date_trunc('month'::text, backup_job.scheduled_at))
+   Planned Partitions: 32  Batches: 33  Memory Usage: 8209kB  Disk Usage: 45088kB
+   Buffers: shared hit=21949, temp read=3928 written=9385
+   ->  Append  (cost=0.00..48199.05 rows=1500006 width=24) (actual time=9.517..305.133 rows=1500000 loops=1)
+         Buffers: shared hit=21949
+         ->  Seq Scan on backup_job_2026_06 backup_job_1  (cost=0.00..0.00 rows=1 width=24) (actual time=0.006..0.007 rows=0 loops=1)
+         ->  Seq Scan on backup_job_2026_07 backup_job_2  (cost=0.00..0.00 rows=1 width=24) (actual time=0.002..0.002 rows=0 loops=1)
+         ->  Seq Scan on backup_job_2026_08 backup_job_3  (cost=0.00..3554.27 rows=130982 width=24) (actual time=9.505..28.508 rows=130982 loops=1)
+               Buffers: shared hit=1917
+         ->  Seq Scan on backup_job_2026_09 backup_job_4  (cost=0.00..10141.01 rows=373761 width=24) (actual time=0.034..52.478 rows=373761 loops=1)
+               Buffers: shared hit=5469
+         ->  Seq Scan on backup_job_2026_10 backup_job_5  (cost=0.00..10530.65 rows=388132 width=24) (actual time=0.036..58.767 rows=388132 loops=1)
+               Buffers: shared hit=5679
+         ->  Seq Scan on backup_job_2026_11 backup_job_6  (cost=0.00..10188.80 rows=375504 width=24) (actual time=0.036..57.049 rows=375504 loops=1)
+               Buffers: shared hit=5495
+         ->  Seq Scan on backup_job_2026_12 backup_job_7  (cost=0.00..6284.26 rows=231621 width=24) (actual time=0.038..34.604 rows=231621 loops=1)
+               Buffers: shared hit=3389
+         ->  Seq Scan on backup_job_2027_01 backup_job_8  (cost=0.00..0.00 rows=1 width=24) (actual time=0.005..0.005 rows=0 loops=1)
+         ->  Seq Scan on backup_job_2027_02 backup_job_9  (cost=0.00..0.00 rows=1 width=24) (actual time=0.001..0.001 rows=0 loops=1)
+         ->  Seq Scan on backup_job_2027_03 backup_job_10  (cost=0.00..0.00 rows=1 width=24) (actual time=0.001..0.001 rows=0 loops=1)
+         ->  Seq Scan on backup_job_default backup_job_11  (cost=0.00..0.00 rows=1 width=24) (actual time=0.001..0.002 rows=0 loops=1)
+ Planning:
+   Buffers: shared hit=91
+ Planning Time: 0.233 ms
+ JIT:
+   Functions: 29
+   Options: Inlining false, Optimization false, Expressions true, Deforming true
+   Timing: Generation 0.869 ms, Inlining 0.000 ms, Optimization 0.732 ms, Emission 11.393 ms, Total 12.993 ms
+ Execution Time: 645.511 ms
+(30 rows)
+
+INSERT 0 1
+---- P3
+                                                                                                   QUERY PLAN                                                                                                    
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Seq Scan on protected_database p  (cost=0.00..525.20 rows=18 width=16) (actual time=0.074..2.335 rows=18 loops=1)
+   Filter: (client_id <= 5)
+   Rows Removed by Filter: 19982
+   Buffers: shared hit=301
+   SubPlan 1
+     ->  Aggregate  (cost=4.89..4.90 rows=1 width=8) (actual time=0.084..0.084 rows=1 loops=18)
+           Buffers: shared hit=114
+           ->  Append  (cost=0.42..4.84 rows=20 width=8) (actual time=0.005..0.067 rows=474 loops=18)
+                 Buffers: shared hit=114
+                 ->  Index Only Scan using backup_job_2026_12_database_id_request_key_scheduled_at_key on backup_job_2026_12 j_1  (cost=0.42..4.74 rows=16 width=8) (actual time=0.005..0.043 rows=474 loops=18)
+                       Index Cond: ((database_id = p.database_id) AND (scheduled_at >= '2026-12-01 00:00:00+00'::timestamp with time zone))
+                       Heap Fetches: 0
+                       Buffers: shared hit=114
+                 ->  Seq Scan on backup_job_2027_01 j_2  (cost=0.00..0.00 rows=1 width=8) (actual time=0.000..0.000 rows=0 loops=18)
+                       Filter: ((scheduled_at >= '2026-12-01 00:00:00+00'::timestamp with time zone) AND (database_id = p.database_id))
+                 ->  Seq Scan on backup_job_2027_02 j_3  (cost=0.00..0.00 rows=1 width=8) (actual time=0.000..0.000 rows=0 loops=18)
+                       Filter: ((scheduled_at >= '2026-12-01 00:00:00+00'::timestamp with time zone) AND (database_id = p.database_id))
+                 ->  Seq Scan on backup_job_2027_03 j_4  (cost=0.00..0.00 rows=1 width=8) (actual time=0.000..0.000 rows=0 loops=18)
+                       Filter: ((scheduled_at >= '2026-12-01 00:00:00+00'::timestamp with time zone) AND (database_id = p.database_id))
+                 ->  Seq Scan on backup_job_default j_5  (cost=0.00..0.00 rows=1 width=8) (actual time=0.000..0.000 rows=0 loops=18)
+                       Filter: ((scheduled_at >= '2026-12-01 00:00:00+00'::timestamp with time zone) AND (database_id = p.database_id))
+ Planning:
+   Buffers: shared hit=49
+ Planning Time: 0.531 ms
+ Execution Time: 2.359 ms
+(25 rows)
+
+INSERT 0 1
+---- P4
+                                                          QUERY PLAN                                                           
+-------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=1977.38..1977.43 rows=20 width=42) (actual time=2.881..2.884 rows=20 loops=1)
+   Buffers: shared hit=1150
+   ->  Sort  (cost=1977.38..1984.65 rows=2908 width=42) (actual time=2.880..2.881 rows=20 loops=1)
+         Sort Key: requested_at
+         Sort Method: top-N heapsort  Memory: 27kB
+         Buffers: shared hit=1150
+         ->  Seq Scan on restore_request  (cost=0.00..1900.00 rows=2908 width=42) (actual time=0.003..2.605 rows=2916 loops=1)
+               Filter: (status = 'queued'::text)
+               Rows Removed by Filter: 57084
+               Buffers: shared hit=1150
+ Planning:
+   Buffers: shared hit=25
+ Planning Time: 0.069 ms
+ Execution Time: 2.894 ms
+(14 rows)
+
+INSERT 0 1
+---- P5
+                                                                               QUERY PLAN                                                                                
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Finalize Aggregate  (cost=23063.87..23063.88 rows=1 width=8) (actual time=30.820..34.747 rows=1 loops=1)
+   Buffers: shared hit=17022
+   ->  Gather  (cost=23063.65..23063.86 rows=2 width=8) (actual time=30.580..34.737 rows=3 loops=1)
+         Workers Planned: 2
+         Workers Launched: 2
+         Buffers: shared hit=17022
+         ->  Partial Aggregate  (cost=22063.65..22063.66 rows=1 width=8) (actual time=20.863..20.864 rows=1 loops=3)
+               Buffers: shared hit=17022
+               ->  Parallel Seq Scan on snapshot  (cost=0.00..22022.00 rows=16662 width=0) (actual time=0.008..20.250 rows=14013 loops=3)
+                     Filter: ((expires_at >= '2026-10-01 00:00:00+00'::timestamp with time zone) AND (expires_at <= '2026-10-08 00:00:00+00'::timestamp with time zone))
+                     Rows Removed by Filter: 252654
+                     Buffers: shared hit=17022
+ Planning:
+   Buffers: shared hit=10
+ Planning Time: 0.077 ms
+ Execution Time: 34.770 ms
+(16 rows)
+
+INSERT 0 1
+#### 2. STRATEGY 1 (an index) and STRATEGY 2 (not an index)
+SAVEPOINT
+CREATE INDEX
+ANALYZE
+---- P1 / S1 partial index on failed jobs
+                                                                                                         QUERY PLAN                                                                                                          
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Finalize GroupAggregate  (cost=4439.28..4440.04 rows=3 width=11) (actual time=33.700..36.598 rows=3 loops=1)
+   Group Key: c.region
+   Buffers: shared hit=801 read=198
+   ->  Gather Merge  (cost=4439.28..4439.98 rows=6 width=11) (actual time=33.693..36.589 rows=9 loops=1)
+         Workers Planned: 2
+         Workers Launched: 2
+         Buffers: shared hit=801 read=198
+         ->  Sort  (cost=3439.26..3439.26 rows=3 width=11) (actual time=23.752..23.758 rows=3 loops=3)
+               Sort Key: c.region
+               Sort Method: quicksort  Memory: 25kB
+               Buffers: shared hit=801 read=198
+               Worker 0:  Sort Method: quicksort  Memory: 25kB
+               Worker 1:  Sort Method: quicksort  Memory: 25kB
+               ->  Partial HashAggregate  (cost=3439.20..3439.23 rows=3 width=11) (actual time=23.727..23.732 rows=3 loops=3)
+                     Group Key: c.region
+                     Batches: 1  Memory Usage: 24kB
+                     Buffers: shared hit=785 read=198
+                     Worker 0:  Batches: 1  Memory Usage: 24kB
+                     Worker 1:  Batches: 1  Memory Usage: 24kB
+                     ->  Hash Join  (cost=810.50..3220.29 rows=43783 width=3) (actual time=5.584..19.708 rows=35079 loops=3)
+                           Hash Cond: (p.client_id = c.client_id)
+                           Buffers: shared hit=785 read=198
+                           ->  Hash Join  (cost=637.00..2931.76 rows=43783 width=8) (actual time=4.770..14.685 rows=35079 loops=3)
+                                 Hash Cond: (j.database_id = p.database_id)
+                                 Buffers: shared hit=572 read=198
+                                 ->  Parallel Append  (cost=0.00..2179.79 rows=43787 width=8) (actual time=0.055..4.868 rows=35079 loops=3)
+                                       Buffers: shared hit=11 read=198
+                                       ->  Seq Scan on backup_job_2026_06 j_1  (cost=0.00..0.00 rows=1 width=8) (actual time=0.009..0.009 rows=0 loops=1)
+                                             Filter: (status = 'failed'::text)
+                                       ->  Seq Scan on backup_job_2026_07 j_2  (cost=0.00..0.00 rows=1 width=8) (actual time=0.004..0.004 rows=0 loops=1)
+                                             Filter: (status = 'failed'::text)
+                                       ->  Seq Scan on backup_job_2027_01 j_8  (cost=0.00..0.00 rows=1 width=8) (actual time=0.003..0.003 rows=0 loops=1)
+                                             Filter: (status = 'failed'::text)
+                                       ->  Seq Scan on backup_job_2027_02 j_9  (cost=0.00..0.00 rows=1 width=8) (actual time=0.002..0.003 rows=0 loops=1)
+                                             Filter: (status = 'failed'::text)
+                                       ->  Seq Scan on backup_job_2027_03 j_10  (cost=0.00..0.00 rows=1 width=8) (actual time=0.002..0.002 rows=0 loops=1)
+                                             Filter: (status = 'failed'::text)
+                                       ->  Seq Scan on backup_job_default j_11  (cost=0.00..0.00 rows=1 width=8) (actual time=0.003..0.003 rows=0 loops=1)
+                                             Filter: (status = 'failed'::text)
+                                       ->  Parallel Index Only Scan using backup_job_2026_10_database_id_idx on backup_job_2026_10 j_5  (cost=0.29..502.55 rows=15906 width=8) (actual time=0.032..0.680 rows=9073 loops=3)
+                                             Heap Fetches: 1
+                                             Buffers: shared hit=5 read=50
+                                       ->  Parallel Index Only Scan using backup_job_2026_09_database_id_idx on backup_job_2026_09 j_4  (cost=0.29..483.04 rows=15500 width=8) (actual time=0.025..1.212 rows=13164 loops=2)
+                                             Heap Fetches: 0
+                                             Buffers: shared hit=3 read=48
+                                       ->  Parallel Index Only Scan using backup_job_2026_11_database_id_idx on backup_job_2026_11 j_6  (cost=0.29..481.38 rows=15411 width=8) (actual time=0.011..1.817 rows=26225 loops=1)
+                                             Heap Fetches: 0
+                                             Buffers: shared hit=1 read=48
+                                       ->  Parallel Index Only Scan using backup_job_2026_12_database_id_idx on backup_job_2026_12 j_7  (cost=0.29..309.57 rows=9583 width=8) (actual time=0.017..1.156 rows=16304 loops=1)
+                                             Heap Fetches: 0
+                                             Buffers: shared hit=1 read=32
+                                       ->  Parallel Index Only Scan using backup_job_2026_08_database_id_idx on backup_job_2026_08 j_3  (cost=0.29..184.35 rows=5409 width=8) (actual time=0.070..1.205 rows=9159 loops=1)
+                                             Heap Fetches: 0
+                                             Buffers: shared hit=1 read=20
+                                 ->  Hash  (cost=387.00..387.00 rows=20000 width=16) (actual time=4.610..4.611 rows=20000 loops=3)
+                                       Buckets: 32768  Batches: 1  Memory Usage: 1194kB
+                                       Buffers: shared hit=561
+                                       ->  Seq Scan on protected_database p  (cost=0.00..387.00 rows=20000 width=16) (actual time=0.012..1.842 rows=20000 loops=3)
+                                             Buffers: shared hit=561
+                           ->  Hash  (cost=111.00..111.00 rows=5000 width=11) (actual time=0.786..0.787 rows=5000 loops=3)
+                                 Buckets: 8192  Batches: 1  Memory Usage: 299kB
+                                 Buffers: shared hit=183
+                                 ->  Seq Scan on client c  (cost=0.00..111.00 rows=5000 width=11) (actual time=0.011..0.341 rows=5000 loops=3)
+                                       Buffers: shared hit=183
+ Planning:
+   Buffers: shared hit=106 read=11
+ Planning Time: 0.774 ms
+ Execution Time: 36.663 ms
+(68 rows)
+
+ROLLBACK
+INSERT 0 1
+---- P1 / S2 rewrite: pre-aggregate before joining
+                                                                                             QUERY PLAN                                                                                             
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ HashAggregate  (cost=35927.33..35927.37 rows=3 width=35) (actual time=81.460..81.554 rows=3 loops=1)
+   Group Key: c.region
+   Batches: 1  Memory Usage: 24kB
+   Buffers: shared hit=22197
+   ->  Hash Join  (cost=35375.57..35853.75 rows=14717 width=11) (actual time=73.008..79.559 rows=18433 loops=1)
+         Hash Cond: (p.client_id = c.client_id)
+         Buffers: shared hit=22197
+         ->  Hash Join  (cost=35202.07..35641.58 rows=14717 width=16) (actual time=72.324..76.644 rows=18433 loops=1)
+               Hash Cond: (p.database_id = f.database_id)
+               Buffers: shared hit=22136
+               ->  Seq Scan on protected_database p  (cost=0.00..387.00 rows=20000 width=16) (actual time=0.002..0.979 rows=20000 loops=1)
+                     Buffers: shared hit=187
+               ->  Hash  (cost=35018.11..35018.11 rows=14717 width=16) (actual time=72.305..72.396 rows=18433 loops=1)
+                     Buckets: 32768 (originally 16384)  Batches: 1 (originally 1)  Memory Usage: 1121kB
+                     Buffers: shared hit=21949
+                     ->  Subquery Scan on f  (cost=34723.77..35018.11 rows=14717 width=16) (actual time=67.948..70.787 rows=18433 loops=1)
+                           Buffers: shared hit=21949
+                           ->  Finalize HashAggregate  (cost=34723.77..34870.94 rows=14717 width=16) (actual time=67.947..69.676 rows=18433 loops=1)
+                                 Group Key: backup_job.database_id
+                                 Batches: 1  Memory Usage: 2065kB
+                                 Buffers: shared hit=21949
+                                 ->  Gather  (cost=31486.03..34576.60 rows=29434 width=16) (actual time=58.528..62.586 rows=36471 loops=1)
+                                       Workers Planned: 2
+                                       Workers Launched: 2
+                                       Buffers: shared hit=21949
+                                       ->  Partial HashAggregate  (cost=30486.03..30633.20 rows=14717 width=16) (actual time=47.595..49.098 rows=12157 loops=3)
+                                             Group Key: backup_job.database_id
+                                             Batches: 1  Memory Usage: 1809kB
+                                             Buffers: shared hit=21949
+                                             Worker 0:  Batches: 1  Memory Usage: 1169kB
+                                             Worker 1:  Batches: 1  Memory Usage: 1169kB
+                                             ->  Parallel Append  (cost=0.00..30264.21 rows=44365 width=8) (actual time=0.024..39.262 rows=35079 loops=3)
+                                                   Buffers: shared hit=21949
+                                                   ->  Seq Scan on backup_job_2026_06 backup_job_1  (cost=0.00..0.00 rows=1 width=8) (actual time=0.007..0.007 rows=0 loops=1)
+                                                         Filter: (status = 'failed'::text)
+                                                   ->  Seq Scan on backup_job_2026_07 backup_job_2  (cost=0.00..0.00 rows=1 width=8) (actual time=0.002..0.003 rows=0 loops=1)
+                                                         Filter: (status = 'failed'::text)
+                                                   ->  Seq Scan on backup_job_2027_01 backup_job_8  (cost=0.00..0.00 rows=1 width=8) (actual time=0.002..0.003 rows=0 loops=1)
+                                                         Filter: (status = 'failed'::text)
+                                                   ->  Seq Scan on backup_job_2027_02 backup_job_9  (cost=0.00..0.00 rows=1 width=8) (actual time=0.023..0.023 rows=0 loops=1)
+                                                         Filter: (status = 'failed'::text)
+                                                   ->  Seq Scan on backup_job_2027_03 backup_job_10  (cost=0.00..0.00 rows=1 width=8) (actual time=0.003..0.003 rows=0 loops=1)
+                                                         Filter: (status = 'failed'::text)
+                                                   ->  Seq Scan on backup_job_default backup_job_11  (cost=0.00..0.00 rows=1 width=8) (actual time=0.007..0.007 rows=0 loops=1)
+                                                         Filter: (status = 'failed'::text)
+                                                   ->  Parallel Seq Scan on backup_job_2026_10 backup_job_5  (cost=0.00..7700.52 rows=11574 width=8) (actual time=0.009..30.283 rows=27219 loops=1)
+                                                         Filter: (status = 'failed'::text)
+                                                         Rows Removed by Filter: 360913
+                                                         Buffers: shared hit=5679
+                                                   ->  Parallel Seq Scan on backup_job_2026_11 backup_job_6  (cost=0.00..7450.75 rows=10770 width=8) (actual time=0.011..30.135 rows=26225 loops=1)
+                                                         Filter: (status = 'failed'::text)
+                                                         Rows Removed by Filter: 349279
+                                                         Buffers: shared hit=5495
+                                                   ->  Parallel Seq Scan on backup_job_2026_09 backup_job_4  (cost=0.00..7415.67 rows=11187 width=8) (actual time=0.012..8.730 rows=8776 loops=3)
+                                                         Filter: (status = 'failed'::text)
+                                                         Rows Removed by Filter: 115811
+                                                         Buffers: shared hit=5469
+                                                   ->  Parallel Seq Scan on backup_job_2026_12 backup_job_7  (cost=0.00..4595.36 rows=6929 width=8) (actual time=0.004..12.597 rows=16304 loops=1)
+                                                         Filter: (status = 'failed'::text)
+                                                         Rows Removed by Filter: 215317
+                                                         Buffers: shared hit=3389
+                                                   ->  Parallel Seq Scan on backup_job_2026_08 backup_job_3  (cost=0.00..2880.10 rows=5504 width=8) (actual time=0.005..12.209 rows=9159 loops=1)
+                                                         Filter: (status = 'failed'::text)
+                                                         Rows Removed by Filter: 121823
+                                                         Buffers: shared hit=1917
+         ->  Hash  (cost=111.00..111.00 rows=5000 width=11) (actual time=0.674..0.674 rows=5000 loops=1)
+               Buckets: 8192  Batches: 1  Memory Usage: 299kB
+               Buffers: shared hit=61
+               ->  Seq Scan on client c  (cost=0.00..111.00 rows=5000 width=11) (actual time=0.006..0.312 rows=5000 loops=1)
+                     Buffers: shared hit=61
+ Planning:
+   Buffers: shared hit=294
+ Planning Time: 0.740 ms
+ Execution Time: 81.667 ms
+(74 rows)
+
+INSERT 0 1
+SAVEPOINT
+CREATE INDEX
+ANALYZE
+---- P2 / S1 covering index (database_id, scheduled_at) INCLUDE (bytes)
+                                                                                                          QUERY PLAN                                                                                                          
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ GroupAggregate  (cost=12.67..183405.45 rows=894784 width=48) (actual time=4.223..690.036 rows=98959 loops=1)
+   Group Key: backup_job.database_id, (date_trunc('month'::text, backup_job.scheduled_at))
+   Buffers: shared hit=12 read=7401
+   ->  Incremental Sort  (cost=12.67..158733.65 rows=1500006 width=24) (actual time=4.200..585.173 rows=1500000 loops=1)
+         Sort Key: backup_job.database_id, (date_trunc('month'::text, backup_job.scheduled_at))
+         Presorted Key: backup_job.database_id
+         Full-sort Groups: 15650  Sort Method: quicksort  Average Memory: 28kB  Peak Memory: 28kB
+         Pre-sorted Groups: 6713  Sort Method: quicksort  Average Memory: 961kB  Peak Memory: 964kB
+         Buffers: shared hit=12 read=7401
+         ->  Merge Append  (cost=3.05..89507.02 rows=1500006 width=24) (actual time=3.583..345.489 rows=1500000 loops=1)
+               Sort Key: backup_job.database_id
+               Buffers: shared hit=12 read=7401
+               ->  Index Only Scan using backup_job_2026_06_database_id_scheduled_at_bytes_idx on backup_job_2026_06 backup_job_1  (cost=0.12..8.14 rows=1 width=24) (actual time=0.003..0.003 rows=0 loops=1)
+                     Heap Fetches: 0
+                     Buffers: shared hit=1
+               ->  Index Only Scan using backup_job_2026_07_database_id_scheduled_at_bytes_idx on backup_job_2026_07 backup_job_2  (cost=0.12..8.14 rows=1 width=24) (actual time=0.001..0.001 rows=0 loops=1)
+                     Heap Fetches: 0
+                     Buffers: shared hit=1
+               ->  Index Only Scan using backup_job_2026_08_database_id_scheduled_at_bytes_idx on backup_job_2026_08 backup_job_3  (cost=0.42..4900.60 rows=130982 width=24) (actual time=3.493..25.262 rows=130982 loops=1)
+                     Heap Fetches: 0
+                     Buffers: shared hit=1 read=648
+               ->  Index Only Scan using backup_job_2026_09_database_id_scheduled_at_bytes_idx on backup_job_2026_09 backup_job_4  (cost=0.42..13953.24 rows=373761 width=24) (actual time=0.036..58.773 rows=373761 loops=1)
+                     Heap Fetches: 0
+                     Buffers: shared hit=1 read=1844
+               ->  Index Only Scan using backup_job_2026_10_database_id_scheduled_at_bytes_idx on backup_job_2026_10 backup_job_5  (cost=0.42..14492.73 rows=388132 width=24) (actual time=0.014..61.469 rows=388132 loops=1)
+                     Heap Fetches: 24
+                     Buffers: shared hit=2 read=1914
+               ->  Index Only Scan using backup_job_2026_11_database_id_scheduled_at_bytes_idx on backup_job_2026_11 backup_job_6  (cost=0.42..14015.74 rows=375504 width=24) (actual time=0.013..60.391 rows=375504 loops=1)
+                     Heap Fetches: 0
+                     Buffers: shared hit=1 read=1852
+               ->  Index Only Scan using backup_job_2026_12_database_id_scheduled_at_bytes_idx on backup_job_2026_12 backup_job_7  (cost=0.42..8649.79 rows=231621 width=24) (actual time=0.013..37.875 rows=231621 loops=1)
+                     Heap Fetches: 0
+                     Buffers: shared hit=1 read=1143
+               ->  Index Only Scan using backup_job_2027_01_database_id_scheduled_at_bytes_idx on backup_job_2027_01 backup_job_8  (cost=0.12..8.14 rows=1 width=24) (actual time=0.002..0.002 rows=0 loops=1)
+                     Heap Fetches: 0
+                     Buffers: shared hit=1
+               ->  Index Only Scan using backup_job_2027_02_database_id_scheduled_at_bytes_idx on backup_job_2027_02 backup_job_9  (cost=0.12..8.14 rows=1 width=24) (actual time=0.001..0.002 rows=0 loops=1)
+                     Heap Fetches: 0
+                     Buffers: shared hit=1
+               ->  Index Only Scan using backup_job_2027_03_database_id_scheduled_at_bytes_idx on backup_job_2027_03 backup_job_10  (cost=0.12..8.14 rows=1 width=24) (actual time=0.002..0.002 rows=0 loops=1)
+                     Heap Fetches: 0
+                     Buffers: shared hit=1
+               ->  Index Only Scan using backup_job_default_database_id_scheduled_at_bytes_idx on backup_job_default backup_job_11  (cost=0.12..8.14 rows=1 width=24) (actual time=0.002..0.002 rows=0 loops=1)
+                     Heap Fetches: 0
+                     Buffers: shared hit=1
+ Planning:
+   Buffers: shared hit=93 read=11
+ Planning Time: 0.372 ms
+ JIT:
+   Functions: 16
+   Options: Inlining false, Optimization false, Expressions true, Deforming true
+   Timing: Generation 0.420 ms, Inlining 0.000 ms, Optimization 0.172 ms, Emission 3.305 ms, Total 3.897 ms
+ Execution Time: 693.483 ms
+(53 rows)
+
+ROLLBACK
+INSERT 0 1
+SAVEPOINT
+SELECT 98959
+---- P2 / S2 materialized view mv_monthly (stale until REFRESH)
+                                                   QUERY PLAN                                                   
+----------------------------------------------------------------------------------------------------------------
+ Seq Scan on mv_monthly  (cost=0.00..1589.76 rows=82176 width=48) (actual time=0.005..5.461 rows=98959 loops=1)
+   Buffers: shared hit=768
+ Planning:
+   Buffers: shared hit=11
+ Planning Time: 0.057 ms
+ Execution Time: 8.525 ms
+(6 rows)
+
+ROLLBACK
+INSERT 0 1
+SAVEPOINT
+CREATE INDEX
+ANALYZE
+---- P3 / S1 index (database_id, scheduled_at DESC)
+                                                                                                QUERY PLAN                                                                                                 
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Seq Scan on protected_database p  (cost=0.00..487.89 rows=18 width=16) (actual time=0.064..0.918 rows=18 loops=1)
+   Filter: (client_id <= 5)
+   Rows Removed by Filter: 19982
+   Buffers: shared hit=363 read=23
+   SubPlan 2
+     ->  Result  (cost=2.82..2.83 rows=1 width=8) (actual time=0.013..0.013 rows=1 loops=18)
+           Buffers: shared hit=176 read=23
+           InitPlan 1 (returns $1)
+             ->  Limit  (cost=0.98..2.82 rows=1 width=8) (actual time=0.012..0.012 rows=1 loops=18)
+                   Buffers: shared hit=176 read=23
+                   ->  Merge Append  (cost=0.98..37.76 rows=20 width=8) (actual time=0.012..0.012 rows=1 loops=18)
+                         Sort Key: j.scheduled_at DESC
+                         Buffers: shared hit=176 read=23
+                         ->  Index Only Scan using backup_job_2026_12_database_id_scheduled_at_idx on backup_job_2026_12 j_1  (cost=0.42..4.78 rows=16 width=8) (actual time=0.010..0.010 rows=1 loops=18)
+                               Index Cond: ((database_id = p.database_id) AND (scheduled_at IS NOT NULL) AND (scheduled_at >= '2026-12-01 00:00:00+00'::timestamp with time zone))
+                               Heap Fetches: 0
+                               Buffers: shared hit=32 read=23
+                         ->  Index Only Scan using backup_job_2027_01_database_id_scheduled_at_idx on backup_job_2027_01 j_2  (cost=0.12..8.15 rows=1 width=8) (actual time=0.000..0.000 rows=0 loops=18)
+                               Index Cond: ((database_id = p.database_id) AND (scheduled_at IS NOT NULL) AND (scheduled_at >= '2026-12-01 00:00:00+00'::timestamp with time zone))
+                               Heap Fetches: 0
+                               Buffers: shared hit=36
+                         ->  Index Only Scan using backup_job_2027_02_database_id_scheduled_at_idx on backup_job_2027_02 j_3  (cost=0.12..8.15 rows=1 width=8) (actual time=0.000..0.000 rows=0 loops=18)
+                               Index Cond: ((database_id = p.database_id) AND (scheduled_at IS NOT NULL) AND (scheduled_at >= '2026-12-01 00:00:00+00'::timestamp with time zone))
+                               Heap Fetches: 0
+                               Buffers: shared hit=36
+                         ->  Index Only Scan using backup_job_2027_03_database_id_scheduled_at_idx on backup_job_2027_03 j_4  (cost=0.12..8.15 rows=1 width=8) (actual time=0.000..0.000 rows=0 loops=18)
+                               Index Cond: ((database_id = p.database_id) AND (scheduled_at IS NOT NULL) AND (scheduled_at >= '2026-12-01 00:00:00+00'::timestamp with time zone))
+                               Heap Fetches: 0
+                               Buffers: shared hit=36
+                         ->  Index Only Scan using backup_job_default_database_id_scheduled_at_idx on backup_job_default j_5  (cost=0.12..8.15 rows=1 width=8) (actual time=0.000..0.000 rows=0 loops=18)
+                               Index Cond: ((database_id = p.database_id) AND (scheduled_at IS NOT NULL) AND (scheduled_at >= '2026-12-01 00:00:00+00'::timestamp with time zone))
+                               Heap Fetches: 0
+                               Buffers: shared hit=36
+ Planning:
+   Buffers: shared hit=42 read=5
+ Planning Time: 0.468 ms
+ Execution Time: 0.947 ms
+(37 rows)
+
+ROLLBACK
+INSERT 0 1
+---- P3 / S2 rewrite as outer join + GROUP BY (partition pruning on scheduled_at)
+                                                                                                   QUERY PLAN                                                                                                   
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ HashAggregate  (cost=528.76..528.94 rows=18 width=16) (actual time=2.874..2.877 rows=18 loops=1)
+   Group Key: p.database_id
+   Batches: 1  Memory Usage: 24kB
+   Buffers: shared hit=301
+   ->  Nested Loop Left Join  (cost=0.42..527.72 rows=208 width=16) (actual time=0.020..2.243 rows=8529 loops=1)
+         Buffers: shared hit=301
+         ->  Seq Scan on protected_database p  (cost=0.00..437.00 rows=18 width=8) (actual time=0.004..0.587 rows=18 loops=1)
+               Filter: (client_id <= 5)
+               Rows Removed by Filter: 19982
+               Buffers: shared hit=187
+         ->  Append  (cost=0.42..4.84 rows=20 width=16) (actual time=0.005..0.065 rows=474 loops=18)
+               Buffers: shared hit=114
+               ->  Index Only Scan using backup_job_2026_12_database_id_request_key_scheduled_at_key on backup_job_2026_12 j_1  (cost=0.42..4.74 rows=16 width=16) (actual time=0.005..0.042 rows=474 loops=18)
+                     Index Cond: ((database_id = p.database_id) AND (scheduled_at >= '2026-12-01 00:00:00+00'::timestamp with time zone))
+                     Heap Fetches: 0
+                     Buffers: shared hit=114
+               ->  Seq Scan on backup_job_2027_01 j_2  (cost=0.00..0.00 rows=1 width=16) (actual time=0.000..0.000 rows=0 loops=18)
+                     Filter: ((scheduled_at >= '2026-12-01 00:00:00+00'::timestamp with time zone) AND (database_id = p.database_id))
+               ->  Seq Scan on backup_job_2027_02 j_3  (cost=0.00..0.00 rows=1 width=16) (actual time=0.000..0.000 rows=0 loops=18)
+                     Filter: ((scheduled_at >= '2026-12-01 00:00:00+00'::timestamp with time zone) AND (database_id = p.database_id))
+               ->  Seq Scan on backup_job_2027_03 j_4  (cost=0.00..0.00 rows=1 width=16) (actual time=0.000..0.000 rows=0 loops=18)
+                     Filter: ((scheduled_at >= '2026-12-01 00:00:00+00'::timestamp with time zone) AND (database_id = p.database_id))
+               ->  Seq Scan on backup_job_default j_5  (cost=0.00..0.00 rows=1 width=16) (actual time=0.000..0.000 rows=0 loops=18)
+                     Filter: ((scheduled_at >= '2026-12-01 00:00:00+00'::timestamp with time zone) AND (database_id = p.database_id))
+ Planning:
+   Buffers: shared hit=149
+ Planning Time: 0.430 ms
+ Execution Time: 2.901 ms
+(28 rows)
+
+INSERT 0 1
+SAVEPOINT
+CREATE INDEX
+ANALYZE
+---- P4 / S1 partial index on queued requests
+                                                                   QUERY PLAN                                                                    
+-------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=0.28..32.91 rows=20 width=42) (actual time=0.011..0.033 rows=20 loops=1)
+   Buffers: shared hit=20 read=2
+   ->  Index Scan using idx_restore_queue on restore_request  (cost=0.28..4683.30 rows=2870 width=42) (actual time=0.010..0.030 rows=20 loops=1)
+         Buffers: shared hit=20 read=2
+ Planning:
+   Buffers: shared hit=28 read=1
+ Planning Time: 0.128 ms
+ Execution Time: 0.042 ms
+(8 rows)
+
+ROLLBACK
+INSERT 0 1
+SAVEPOINT
+SELECT 2916
+CREATE INDEX
+ANALYZE
+---- P4 / S2 denormalized restore_queue table (needs triggers to stay current)
+                                                                        QUERY PLAN                                                                         
+-----------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=0.28..1.73 rows=20 width=44) (actual time=0.008..0.017 rows=20 loops=1)
+   Buffers: shared hit=20 read=2
+   ->  Index Scan using restore_queue_requested_at_idx on restore_queue  (cost=0.28..212.02 rows=2916 width=44) (actual time=0.007..0.015 rows=20 loops=1)
+         Buffers: shared hit=20 read=2
+ Planning:
+   Buffers: shared hit=23 read=1
+ Planning Time: 0.078 ms
+ Execution Time: 0.025 ms
+(8 rows)
+
+ROLLBACK
+INSERT 0 1
+SAVEPOINT
+CREATE INDEX
+ANALYZE
+---- P5 / S1 B-tree on expires_at
+                                                                           QUERY PLAN                                                                            
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=1334.85..1334.86 rows=1 width=8) (actual time=4.251..4.252 rows=1 loops=1)
+   Buffers: shared hit=2 read=113
+   ->  Index Only Scan using idx_snap_expires on snapshot  (cost=0.42..1234.58 rows=40108 width=0) (actual time=0.017..2.840 rows=42039 loops=1)
+         Index Cond: ((expires_at >= '2026-10-01 00:00:00+00'::timestamp with time zone) AND (expires_at <= '2026-10-08 00:00:00+00'::timestamp with time zone))
+         Heap Fetches: 2
+         Buffers: shared hit=2 read=113
+ Planning:
+   Buffers: shared hit=6 read=1
+ Planning Time: 0.108 ms
+ Execution Time: 4.267 ms
+(10 rows)
+
+ROLLBACK
+INSERT 0 1
+SAVEPOINT
+SELECT 197
+---- P5 / S2 daily-count materialized view
+                                                   QUERY PLAN                                                    
+-----------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=40.63..40.64 rows=1 width=32) (actual time=0.014..0.014 rows=1 loops=1)
+   Buffers: shared hit=2
+   ->  Seq Scan on mv_expiry_daily  (cost=0.00..40.60 rows=10 width=8) (actual time=0.005..0.011 rows=7 loops=1)
+         Filter: ((d >= '2026-10-01'::date) AND (d <= '2026-10-07'::date))
+         Rows Removed by Filter: 190
+         Buffers: shared hit=2
+ Planning:
+   Buffers: shared hit=9
+ Planning Time: 0.057 ms
+ Execution Time: 0.025 ms
+(10 rows)
+
+ROLLBACK
+INSERT 0 1
+#### 3. SUMMARY (median of 3 runs, milliseconds, warm cache)
+ q  |         variant          |   ms   | est_rows | act_rows | top_node  
+----+--------------------------+--------+----------+----------+-----------
+ P1 | S2 pre-aggregate rewrite |  83.54 |        3 |        3 | Aggregate
+ P1 | baseline                 |  81.06 |        3 |        3 | Aggregate
+ P1 | S1 partial index         |  36.26 |        3 |        3 | Aggregate
+ P2 | S1 covering index        | 649.14 |   894784 |    98959 | Aggregate
+ P2 | baseline                 | 633.41 |   848031 |    98959 | Aggregate
+ P2 | S2 materialized view     |   7.71 |    82176 |    98959 | Seq Scan
+ P3 | S2 outer-join rewrite    |   2.80 |       18 |       18 | Aggregate
+ P3 | baseline                 |   1.89 |       18 |       18 | Seq Scan
+ P3 | S1 index                 |   1.02 |       18 |       18 | Seq Scan
+ P4 | baseline                 |   2.88 |       20 |       20 | Limit
+ P4 | S2 restore_queue table   |   0.02 |       20 |       20 | Limit
+ P4 | S1 partial index         |   0.01 |       20 |       20 | Limit
+ P5 | baseline                 |  34.18 |        1 |        1 | Aggregate
+ P5 | S1 B-tree                |   3.90 |        1 |        1 | Aggregate
+ P5 | S2 daily-count MV        |   0.02 |        1 |        1 | Aggregate
+(15 rows)
+
+ q  | before_ms | s1_ms  | s2_ms 
+----+-----------+--------+-------
+ P1 |     81.06 |  36.26 | 83.54
+ P2 |    633.41 | 649.14 |  7.71
+ P3 |      1.89 |   1.02 |  2.80
+ P4 |      2.88 |   0.01 |  0.02
+ P5 |     34.18 |   3.90 |  0.02
+(5 rows)
+
+#### 4. stale statistics experiment (stats_demo)
+CREATE TABLE
+INSERT 0 100000
+UPDATE 5
+CREATE INDEX
+ANALYZE
+UPDATE 95000
+---- stale statistics
+                                                               QUERY PLAN                                                                
+-----------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=8.56..8.57 rows=1 width=8) (actual time=10.703..10.704 rows=1 loops=1)
+   Buffers: shared hit=1057
+   ->  Index Scan using idx_stats_status on stats_demo  (cost=0.29..8.52 rows=13 width=41) (actual time=0.008..6.637 rows=95000 loops=1)
+         Index Cond: (status = 'queued'::text)
+         Buffers: shared hit=1057
+ Planning:
+   Buffers: shared hit=9
+ Planning Time: 0.075 ms
+ Execution Time: 10.720 ms
+(9 rows)
+
+INSERT 0 1
+ANALYZE
+---- after ANALYZE
+                                                      QUERY PLAN                                                      
+----------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=3498.88..3498.89 rows=1 width=8) (actual time=12.562..12.563 rows=1 loops=1)
+   Buffers: shared hit=2011
+   ->  Seq Scan on stats_demo  (cost=0.00..3261.00 rows=95153 width=41) (actual time=1.843..8.811 rows=95000 loops=1)
+         Filter: (status = 'queued'::text)
+         Rows Removed by Filter: 5000
+         Buffers: shared hit=2011
+ Planning:
+   Buffers: shared hit=13
+ Planning Time: 0.102 ms
+ Execution Time: 12.581 ms
+(10 rows)
+
+INSERT 0 1
+     q      |     variant      |  ms   | est_rows | act_rows | top_node  
+------------+------------------+-------+----------+----------+-----------
+ stats_demo | stale statistics | 10.11 |        1 |        1 | Aggregate
+ stats_demo | after ANALYZE    | 12.46 |        1 |        1 | Aggregate
+(2 rows)
+
+ROLLBACK
+Everything above was rolled back: the tuning indexes are back and no experiment object remains.

@@ -1,0 +1,154 @@
+ set_config | set_config 
+------------+------------
+ 1          | 1
+(1 row)
+
+Timing is on.
+ setseed 
+---------
+ 
+(1 row)
+
+Time: 0.454 ms
+SET
+Time: 0.208 ms
+SET
+Time: 0.135 ms
+SET
+Time: 0.278 ms
+TRUNCATE TABLE
+Time: 257.659 ms
+SELECT 1
+Time: 1.244 ms
+INSERT 0 60
+Time: 0.769 ms
+INSERT 0 5000
+Time: 21.420 ms
+INSERT 0 5000
+Time: 7.701 ms
+INSERT 0 20000
+Time: 91.087 ms
+SELECT 5000
+Time: 13.472 ms
+CREATE INDEX
+Time: 1.500 ms
+ partitions_ready 
+------------------
+                9
+(1 row)
+
+Time: 1.783 ms
+SELECT 1500000
+Time: 939.387 ms
+INSERT 0 1500000
+Time: 13858.673 ms (00:13.859)
+ setval  
+---------
+ 1500000
+(1 row)
+
+Time: 1.856 ms
+DROP TABLE
+Time: 9.410 ms
+ retries_replayed | inserted_despite_unique 
+------------------+-------------------------
+            89209 |                       0
+(1 row)
+
+Time: 708.512 ms
+SELECT 800000
+Time: 5400.637 ms (00:05.401)
+INSERT 0 800000
+Time: 12771.106 ms (00:12.771)
+DROP TABLE
+Time: 8.993 ms
+SELECT 775977
+Time: 495.259 ms
+INSERT 0 60000
+Time: 439.886 ms
+DROP TABLE
+Time: 9.651 ms
+UPDATE 57062
+Time: 342.917 ms
+UPDATE 22
+Time: 15.321 ms
+UPDATE 60
+Time: 156.808 ms
+UPDATE 60
+Time: 2877.085 ms (00:02.877)
+UPDATE 5000
+Time: 2208.430 ms (00:02.208)
+INSERT 0 20000
+Time: 110.261 ms
+INSERT 0 4793
+Time: 32.480 ms
+INSERT 0 600
+Time: 2.498 ms
+ setval 
+--------
+   5000
+(1 row)
+
+Time: 1.109 ms
+ setval 
+--------
+  20000
+(1 row)
+
+Time: 0.594 ms
+ setval 
+--------
+  60000
+(1 row)
+
+Time: 0.785 ms
+ setval 
+--------
+ 800000
+(1 row)
+
+Time: 0.449 ms
+ setval 
+--------
+     60
+(1 row)
+
+Time: 0.384 ms
+SET
+Time: 0.201 ms
+ANALYZE
+Time: 3231.004 ms (00:03.231)
+REFRESH MATERIALIZED VIEW
+Time: 406.132 ms
+         what          |    n    
+-----------------------+---------
+ clients               |    5000
+ protected_database    |   20000
+ backup_job            | 1500000
+ snapshot              |  800000
+ restore_request       |   60000
+ storage_node          |      60
+ failover_event        |     600
+ replica               |   24793
+ total relational rows | 2415453
+(9 rows)
+
+Time: 217.303 ms
+ top_1pct_share_of_jobs_pct 
+----------------------------
+                       40.1
+(1 row)
+
+Time: 313.614 ms
+ late_pct 
+----------
+      6.0
+(1 row)
+
+Time: 161.958 ms
+ restricted_snapshots_on_cloud_nodes 
+-------------------------------------
+                                   0
+(1 row)
+
+Time: 55.311 ms

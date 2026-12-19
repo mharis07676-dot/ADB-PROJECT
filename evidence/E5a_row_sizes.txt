@@ -1,0 +1,16 @@
+Pager usage is off.
+       table        |  rows   | avg_row_bytes | total_size 
+--------------------+---------+---------------+------------
+ snapshot           |  800000 |         162.1 | 241 MB
+ backup_job         | 1500000 |         107.6 | 399 MB
+ restore_request    |   60000 |          72.6 | 14 MB
+ protected_database |   20000 |          65.8 | 2448 kB
+ client             |    5000 |          91.3 | 1088 kB
+(5 rows)
+
+Row (job_id, database_id) pairs returned by strategy C of the distributed query (16 B per row in the report):
+ avg_bytes_of_a_result_row 
+---------------------------
+                      40.0
+(1 row)
+
