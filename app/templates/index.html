@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SafeNest Cloud - DR Control Plane</title>
+<style>
+  :root { --bg:#f5f7fa; --card:#fff; --ink:#1c2733; --mute:#6b7785; --line:#dfe5ec; --brand:#1f4e79;
+          --ok:#1e8e3e; --bad:#c5221f; --warn:#b06000; --soft:#eaf1f8; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--ink); }
+  header { background:var(--brand); color:#fff; padding:14px 22px; display:flex; align-items:center; gap:18px; flex-wrap:wrap; }
+  header h1 { font-size:18px; margin:0; font-weight:600; }
+  header .sub { opacity:.8; font-size:12px; }
+  .pills { margin-left:auto; display:flex; gap:8px; flex-wrap:wrap; }
+  .pill { background:rgba(255,255,255,.16); padding:3px 10px; border-radius:99px; font-size:12px; }
+  .pill.ok::before { content:"\25CF "; color:#7be29a; } .pill.bad::before { content:"\25CF "; color:#ff8a80; }
+  nav { display:flex; gap:2px; background:#fff; border-bottom:1px solid var(--line); padding:0 14px; overflow-x:auto; }
+  nav button { border:0; background:none; padding:12px 14px; font:inherit; color:var(--mute); cursor:pointer; border-bottom:3px solid transparent; white-space:nowrap; }
+  nav button.on { color:var(--brand); border-color:var(--brand); font-weight:600; }
+  main { padding:20px; max-width:1200px; margin:0 auto; }
+  section { display:none; } section.on { display:block; }
+  .grid { display:grid; gap:14px; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); margin-bottom:16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px 16px; }
+  .card h3 { margin:0 0 8px; font-size:13px; color:var(--mute); font-weight:600; text-transform:uppercase; letter-spacing:.04em; }
+  .big { font-size:26px; font-weight:650; } .mute { color:var(--mute); font-size:12px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th,td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th { color:var(--mute); font-weight:600; background:#fafbfc; }
+  .scroll { overflow:auto; max-height:360px; }
+  form { display:grid; grid-template-columns:repeat(auto-fill,minmax(180px,1fr)); gap:10px; align-items:end; }
+  label { display:flex; flex-direction:column; font-size:12px; color:var(--mute); gap:3px; }
+  input,select { font:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:6px; color:var(--ink); background:#fff; }
+  button.act { background:var(--brand); color:#fff; border:0; border-radius:6px; padding:8px 14px; font:inherit; cursor:pointer; }
+  button.act:hover { filter:brightness(1.1); } button.alt { background:#fff; color:var(--brand); border:1px solid var(--brand); }
+  pre { background:#0f1b27; color:#d6e4f0; padding:12px; border-radius:6px; overflow:auto; max-height:320px; margin:10px 0 0; font-size:12px; }
+  pre.err { background:#2a0f0f; color:#ffd7d4; }
+  .bar { height:8px; background:var(--soft); border-radius:4px; overflow:hidden; min-width:90px; } .bar i { display:block; height:100%; background:var(--brand); }
+  h2 { font-size:16px; margin:22px 0 8px; } h2:first-child { margin-top:0; }
+  p.help { color:var(--mute); margin:0 0 12px; }
+  .tag { padding:1px 8px; border-radius:99px; font-size:11px; background:var(--soft); color:var(--brand); }
+  .tag.ok { background:#e6f4ea; color:var(--ok); } .tag.bad { background:#fce8e6; color:var(--bad); }
+</style>
+</head>
+<body>
+<header>
+  <div><h1>SafeNest Cloud &mdash; DR control plane</h1><div class="sub">Cloud-based database disaster recovery &amp; backup catalog</div></div>
+  <div class="pills" id="pills"></div>
+</header>
+<nav id="tabs">
+  <button data-t="overview" class="on">Overview</button>
+  <button data-t="jobs">Jobs &amp; snapshots</button>
+  <button data-t="restore">Restores</button>
+  <button data-t="retention">Retention &amp; purge</button>
+  <button data-t="dr">PITR &amp; failover</button>
+  <button data-t="impact">Impact analysis</button>
+  <button data-t="reports">Reports</button>
+  <button data-t="telemetry">Telemetry</button>
+  <button data-t="security">Security &amp; audit</button>
+</nav>
+<main>
+
+<section id="overview" class="on">
+  <div class="grid" id="counts"></div>
+  <h2>Sites</h2><div class="card scroll"><table id="sites"></table></div>
+  <h2>Cluster &amp; replication</h2>
+  <div class="card"><button class="act alt" onclick="loadCluster()">Refresh cluster status</button><pre id="cluster">-</pre></div>
+  <h2>Storage nodes</h2><div class="card scroll"><table id="nodes"></table></div>
+</section>
+
+<section id="jobs">
+  <h2>FR1 &middot; Register / schedule a backup job</h2>
+  <p class="help">Retries that reuse the same request key and scheduled time return the original job (no duplicate).</p>
+  <div class="card"><form onsubmit="return go(event,'/api/jobs','jobOut',['database_id','job_type','request_key','scheduled_at'])">
+    <label>Database id<input name="database_id" type="number" value="1" required></label>
+    <label>Type<select name="job_type"><option>full</option><option selected>incremental</option><option>log</option></select></label>
+    <label>Request key (blank = new)<input name="request_key" placeholder="uuid"></label>
+    <label>Scheduled at (ISO, blank = now)<input name="scheduled_at" placeholder="2026-12-15T00:30:00Z"></label>
+    <button class="act">Register job</button></form><pre id="jobOut">-</pre></div>
+  <div class="card" style="margin-top:12px"><form onsubmit="return go(event,'/api/jobs/schedule-window','winOut',['count','window_seconds','batch_size'])">
+    <label>Jobs<input name="count" type="number" value="1000"></label>
+    <label>Window (s)<input name="window_seconds" type="number" value="7200"></label>
+    <label>Batch size<input name="batch_size" type="number" value="250"></label>
+    <button class="act">Schedule staggered batches</button></form><pre id="winOut">-</pre></div>
+  <h2>FR2 / FR4 &middot; Register a snapshot (verified, billed)</h2>
+  <p class="help">The snapshot is only inserted if the agent's checksum equals the catalog's recomputed checksum; quota and billing update in the same transaction.</p>
+  <div class="card"><form onsubmit="return go(event,'/api/snapshots','snapOut',['job_id','scheduled_at','node_id','size_bytes','checksum','computed_checksum'])">
+    <label>Job id<input name="job_id" type="number" required></label>
+    <label>Job scheduled at<input name="scheduled_at" placeholder="from job response" required></label>
+    <label>Node id<input name="node_id" type="number" value="1" required></label>
+    <label>Size (bytes)<input name="size_bytes" type="number" value="1000000000"></label>
+    <label>Checksum (sha-256)<input name="checksum" id="cs1" required></label>
+    <label>Recomputed checksum<input name="computed_checksum" id="cs2" placeholder="= checksum if blank"></label>
+    <button class="act">Register snapshot</button>
+    <button type="button" class="act alt" onclick="randSha()">Random sha-256</button>
+    <button type="button" class="act alt" onclick="corrupt()">Simulate corruption</button></form><pre id="snapOut">-</pre></div>
+</section>
+
+<section id="restore">
+  <h2>FR3 &middot; Reserve a restore slot</h2>
+  <p class="help">Only verified, unexpired snapshots can be reserved; the slot is taken atomically so the last slot can never be double-booked.</p>
+  <div class="card"><button class="act alt" onclick="sampleSnaps()">Show restorable snapshots</button><div class="scroll"><table id="sample"></table></div>
+    <form style="margin-top:10px" onsubmit="return go(event,'/api/restores','restoreOut',['snapshot_id'])">
+      <label>Snapshot id<input name="snapshot_id" type="number" required></label><button class="act">Reserve slot</button></form><pre id="restoreOut">-</pre></div>
+  <h2>Active restores</h2>
+  <div class="card"><button class="act alt" onclick="loadPending()">Refresh</button><div class="scroll"><table id="pending"></table></div>
+    <form style="margin-top:10px" onsubmit="return false">
+      <label>Restore id<input id="rid" type="number"></label>
+      <button class="act alt" onclick="restoreAct('start')">Start</button>
+      <button class="act" onclick="restoreAct('finish','completed')">Complete</button>
+      <button class="act alt" onclick="restoreAct('finish','failed')">Fail</button></form><pre id="rActOut">-</pre></div>
+</section>
+
+<section id="retention">
+  <h2>FR6 &middot; Purge expired snapshots</h2>
+  <p class="help">Full 90 d, incremental 30 d, log 14 d. A backup that a later live backup still depends on is never purged.</p>
+  <div class="card"><form onsubmit="return go(event,'/api/retention/purge','purgeOut',['batch'])">
+    <label>Batch<input name="batch" type="number" value="10000"></label><button class="act">Run retention purge</button></form><pre id="purgeOut">-</pre></div>
+  <h2>Manual purge &middot; two-person approval</h2>
+  <div class="card"><form onsubmit="return go(event,'/api/purge-requests','mpOut',['snapshot_id','requested_by','reason'])">
+    <label>Snapshot id<input name="snapshot_id" type="number" required></label>
+    <label>Requested by<input name="requested_by" value="alice"></label>
+    <label>Reason<input name="reason" value="client request"></label><button class="act">Request purge</button></form>
+    <form style="margin-top:10px" onsubmit="return goApprove(event)">
+    <label>Request id<input name="rid" type="number" required></label>
+    <label>Approver<input name="approver" value="bob"></label><button class="act">Approve &amp; execute</button></form><pre id="mpOut">-</pre></div>
+</section>
+
+<section id="dr">
+  <h2>FR5 &middot; Point-in-time restore plan</h2>
+  <p class="help">Chooses base full + incrementals + log segments (SERIALIZABLE, retried), checks residency, reserves a slot and records the event.</p>
+  <div class="card"><form onsubmit="return go(event,'/api/pitr','pitrOut',['database_id','target_time','target_site'])">
+    <label>Database id<input name="database_id" type="number" required></label>
+    <label>Target time (ISO)<input name="target_time" id="tt" required></label>
+    <label>Target site<select name="target_site"><option>B</option><option>A</option><option>C</option></select></label>
+    <button class="act">Plan PITR</button></form><pre id="pitrOut">-</pre></div>
+  <h2>Planned switchover (Patroni)</h2>
+  <div class="card"><form onsubmit="return go(event,'/api/failover','foOut',['to_site'])">
+    <label>Make primary<select name="to_site"><option value="B">B &mdash; Karachi</option><option value="A">A &mdash; Lahore</option></select></label>
+    <button class="act">Switch over</button></form><pre id="foOut">-</pre></div>
+  <h2>Recent failover / PITR events</h2>
+  <div class="card"><button class="act alt" onclick="loadFailovers()">Refresh</button><div class="scroll"><table id="fo"></table></div></div>
+</section>
+
+<section id="impact">
+  <h2>FR8 &middot; Which databases are affected?</h2>
+  <p class="help">Answered by Neo4j when configured, otherwise from the relational replica table (identical result).</p>
+  <div class="card"><form onsubmit="return impact(event)">
+    <label>Failed<select id="ikind"><option value="node">Storage node</option><option value="site">Site</option></select></label>
+    <label>Node id / site (A,B,C)<input id="ikey" value="1" required></label><button class="act">Find affected databases</button></form><pre id="impactOut">-</pre></div>
+</section>
+
+<section id="reports">
+  <h2>FR7 &middot; Client SLA &amp; compliance report</h2>
+  <div class="card"><form onsubmit="return report(event)"><label>Client id<input id="rcid" type="number" value="1" required></label><button class="act">Show report</button>
+    <button type="button" class="act alt" onclick="tenant()">Tenant view (row-level security)</button></form><pre id="repOut">-</pre></div>
+  <h2>Restore time per client &middot; last 30 days</h2>
+  <div class="card"><button class="act alt" onclick="loadRestoreSla()">Load</button>
+    <button class="act alt" onclick="api('/api/reports/refresh','POST').then(loadRestoreSla)">Refresh view</button><div class="scroll"><table id="rsla"></table></div></div>
+</section>
+
+<section id="telemetry">
+  <h2>Agent telemetry (<span id="tbackend">-</span>)</h2>
+  <div class="card"><button class="act alt" onclick="loadTele()">Refresh</button><pre id="tstats">-</pre></div>
+  <h2>Send an event</h2>
+  <div class="card"><form onsubmit="return go(event,'/api/telemetry','teleOut',['client_id','database_id','type','event_id','event_time'])">
+    <label>Client id<input name="client_id" type="number" value="1"></label><label>Database id<input name="database_id" type="number" value="1"></label>
+    <label>Type<input name="type" value="agent_retry"></label>
+    <label>Event id (reuse to see de-duplication)<input name="event_id" id="evid"></label>
+    <label>Event time (older = late)<input name="event_time" placeholder="blank = now"></label><button class="act">Send</button></form><pre id="teleOut">-</pre></div>
+</section>
+
+<section id="security">
+  <h2>Append-only audit trail</h2>
+  <p class="help">Restores, failovers, deletions, checksum failures and purge approvals. UPDATE/DELETE/TRUNCATE are rejected by the database.</p>
+  <div class="card"><button class="act alt" onclick="loadAudit()">Refresh</button><div class="scroll"><table id="audit"></table></div></div>
+</section>
+
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const fmt = n => (n ?? 0).toLocaleString();
+const gb = b => (b / 1e12 >= 1 ? (b / 1e12).toFixed(2) + " TB" : (b / 1e9).toFixed(1) + " GB");
+async function api(path, method = "GET", data) {
+  const r = await fetch(path, { method, headers: { "Content-Type": "application/json" }, body: data ? JSON.stringify(data) : undefined });
+  const j = await r.json().catch(() => ({})); j._http = r.status; return j;
+}
+function show(id, j) { const el = $("#" + id); el.className = j.error ? "err" : ""; el.textContent = JSON.stringify(j, null, 2); }
+function table(id, rows, cols) {
+  if (!rows || !rows.length) { $(id).innerHTML = "<tr><td class='mute'>no rows</td></tr>"; return; }
+  cols = cols || Object.keys(rows[0]);
+  $(id).innerHTML = "<tr>" + cols.map(c => `<th>${c}</th>`).join("") + "</tr>" +
+    rows.map(r => "<tr>" + cols.map(c => `<td>${typeof r[c] === "object" && r[c] !== null ? JSON.stringify(r[c]) : (r[c] ?? "")}</td>`).join("") + "</tr>").join("");
+}
+async function go(ev, path, out, fields) {
+  ev.preventDefault(); const d = {};
+  for (const f of fields) { const v = ev.target.elements[f]?.value; if (v !== undefined && v !== "") d[f] = ["database_id","job_id","node_id","size_bytes","count","window_seconds","batch_size","snapshot_id","client_id","batch"].includes(f) ? Number(v) : v; }
+  show(out, await api(path, "POST", d)); return false;
+}
+async function goApprove(ev) { ev.preventDefault(); const e = ev.target.elements;
+  show("mpOut", await api(`/api/purge-requests/${e.rid.value}/approve`, "POST", { approver: e.approver.value })); return false; }
+function randSha() { const a = new Uint8Array(32); crypto.getRandomValues(a); $("#cs1").value = [...a].map(x => x.toString(16).padStart(2, "0")).join(""); $("#cs2").value = ""; }
+function corrupt() { const v = $("#cs1").value; if (v) $("#cs2").value = (v[0] === "0" ? "1" : "0") + v.slice(1); }
+async function sampleSnaps() { table("#sample", await api("/api/snapshots/sample")); }
+async function loadPending() { table("#pending", await api("/api/restores/pending")); }
+async function restoreAct(kind, outcome) { const id = $("#rid").value; if (!id) return;
+  show("rActOut", await api(`/api/restores/${id}/${kind}`, "POST", outcome ? { outcome } : {})); loadPending(); }
+async function loadFailovers() { table("#fo", await api("/api/failovers"), ["failover_id","kind","from_site","to_site","status","requested_by","started_at","completed_at"]); }
+async function impact(ev) { ev.preventDefault(); const k = $("#ikind").value, v = $("#ikey").value;
+  show("impactOut", await api(`/api/impact/${k}/${encodeURIComponent(v)}`)); return false; }
+async function report(ev) { ev.preventDefault(); show("repOut", await api("/api/reports/sla/" + $("#rcid").value)); return false; }
+async function tenant() { show("repOut", await api(`/api/tenant/${$("#rcid").value}/databases`)); }
+async function loadRestoreSla() { table("#rsla", await api("/api/reports/restore-sla")); }
+async function loadTele() { const s = await api("/api/telemetry/stats"); $("#tbackend").textContent = s.backend; $("#tstats").textContent = JSON.stringify(s, null, 2); }
+async function loadAudit() { table("#audit", await api("/api/audit?limit=60"), ["audit_id","event_time","actor","action","object_type","object_id","details"]); }
+async function loadCluster() { $("#cluster").textContent = JSON.stringify(await api("/api/cluster"), null, 2); }
+async function loadOverview() {
+  const o = await api("/api/overview"), h = await api("/api/health");
+  $("#pills").innerHTML =
+    `<span class="pill ${h.postgres?.ok ? "ok" : "bad"}">PostgreSQL ${h.postgres?.ok ? (h.postgres.read_only_replica ? "(read-only replica)" : "(primary)") + " " + h.postgres.version : "down"}</span>` +
+    `<span class="pill ok">telemetry: ${h.telemetry_backend}</span><span class="pill ok">graph: ${h.graph_backend}</span>`;
+  const c = o.counts, labels = { clients: "Clients", databases: "Protected databases", jobs: "Backup jobs", snapshots: "Snapshots",
+    verified_snapshots: "Verified snapshots", restores: "Restore requests", failovers: "Failover events", replicas: "Replicas (graph)" };
+  $("#counts").innerHTML = Object.entries(labels).map(([k, l]) => `<div class="card"><h3>${l}</h3><div class="big">${fmt(c[k])}</div></div>`).join("") +
+    `<div class="card"><h3>Jobs last 24 h</h3>${Object.entries(o.jobs_24h).map(([s, n]) => `<div>${s}: <b>${fmt(n)}</b></div>`).join("") || "<span class='mute'>none</span>"}</div>`;
+  const names = { A: "A - Lahore (primary)", B: "B - Karachi (sync standby)", C: "C - Cloud (off-site)" };
+  $("#sites").innerHTML = "<tr><th>Site</th><th>Nodes</th><th>Free restore slots</th><th>Used / capacity</th><th></th></tr>" + o.sites.map(s =>
+    `<tr><td>${names[s.site]}</td><td>${s.nodes}</td><td>${s.free_slots}</td><td>${gb(+s.used)} / ${gb(+s.cap)}</td><td><div class="bar"><i style="width:${(100 * s.used / s.cap).toFixed(0)}%"></i></div></td></tr>`).join("");
+  table("#nodes", o.nodes.map(n => ({ node: n.node_id, site: n.site, status: n.status, "free slots": `${n.free_slots}/${n.max_slots}`, used: gb(+n.used_bytes), capacity: gb(+n.capacity_bytes) })));
+}
+document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("#tabs button,section").forEach(e => e.classList.remove("on"));
+  b.classList.add("on"); $("#" + b.dataset.t).classList.add("on");
+  ({ overview: loadOverview, restore: () => { sampleSnaps(); loadPending(); }, dr: loadFailovers, telemetry: loadTele, security: loadAudit, reports: loadRestoreSla })[b.dataset.t]?.();
+});
+$("#evid").value = crypto.randomUUID(); $("#tt").value = new Date(Date.now() - 3600e3).toISOString().slice(0, 19) + "Z";
+loadOverview();
+</script>
+</body>
+</html>

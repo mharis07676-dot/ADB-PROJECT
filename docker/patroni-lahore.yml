@@ -1,0 +1,68 @@
+# Site A - Lahore. Patroni + etcd manage leader election; a majority of the three
+# etcd members (Lahore, Karachi, Cloud-witness) must agree on the leader, so a
+# partitioned minority can never keep (or take) the primary role: no split-brain.
+scope: safenest
+namespace: /safenest/
+name: lahore
+
+restapi:
+  listen: 0.0.0.0:8008
+  connect_address: pg-lahore:8008
+
+etcd3:
+  hosts: etcd-lahore:2379,etcd-karachi:2379,etcd-cloud:2379
+
+bootstrap:
+  dcs:
+    ttl: 20                      # leader key lifetime; failover starts when it lapses
+    loop_wait: 5
+    retry_timeout: 5
+    maximum_lag_on_failover: 1048576
+    # Permanent logical slot for the cloud site. Without this entry Patroni drops the slot as
+    # 'unknown'. Declared here, Patroni also copies it to the standby and keeps it advanced, so
+    # the cloud subscription continues from the same point after a failover.
+    slots:
+      cloud_sub:
+        type: logical
+        database: safenest
+        plugin: pgoutput
+    synchronous_mode: true       # Karachi is the synchronous standby -> RPO 0
+    synchronous_mode_strict: true  # Karachi down: Lahore pauses writes instead of going async
+    postgresql:
+      use_pg_rewind: true
+      use_slots: true
+      parameters:
+        wal_level: logical
+        hot_standby: "on"
+        max_wal_senders: 10
+        max_replication_slots: 10
+        wal_log_hints: "on"
+        ssl: "on"
+        ssl_cert_file: /etc/ssl/safenest/server.crt
+        ssl_key_file: /etc/ssl/safenest/server.key
+  initdb:
+    - encoding: UTF8
+    - data-checksums
+  post_bootstrap: /usr/local/bin/post_bootstrap.sh
+
+postgresql:
+  listen: 0.0.0.0:5432
+  connect_address: pg-lahore:5432
+  data_dir: /var/lib/postgresql/data/pgdata
+  basebackup:                    # do not wait for a spread checkpoint when cloning a standby
+    - checkpoint: fast
+  bin_dir: /usr/lib/postgresql/16/bin
+  authentication:
+    superuser:   {username: postgres,    password: safenest}
+    replication: {username: replicator,  password: safenest-repl}
+    rewind:      {username: rewind_user, password: safenest-rewind}
+  pg_hba:                        # remote access only over TLS
+    - local   all         all                 trust
+    - host    all         all  127.0.0.1/32   trust
+    - hostssl replication replicator 0.0.0.0/0 scram-sha-256
+    - hostssl all         all  0.0.0.0/0      scram-sha-256
+
+tags:
+  nofailover: false
+  noloadbalance: false
+  clonefrom: false

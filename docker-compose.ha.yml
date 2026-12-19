@@ -1,0 +1,178 @@
+# SafeNest - THREE-SITE ARCHITECTURE (documentation section 4 and 7)
+#
+#   Site A  Lahore    pg-lahore   Patroni member (primary)         + etcd-lahore
+#   Site B  Karachi   pg-karachi  Patroni member, SYNCHRONOUS standby + etcd-karachi
+#   Site C  Cloud     pg-cloud    logical replica, permitted rows only + etcd-cloud (quorum witness,
+#                                  holds a vote but NO client data)
+#   haproxy   always routes :5000 to the current Patroni leader
+#   mongo     telemetry (optional)         neo4j  dependency graph (profile "graph")
+#
+#   docker compose -f docker-compose.ha.yml up -d --build
+#   (wait ~1-2 min for the cluster to bootstrap)  then load data and run the tests:
+#   docker compose -f docker-compose.ha.yml run --rm app python -m scripts.generate_data --scale 0.1
+#   see README.md, section "Three-site lab", for the host-side test run (tests 3, 4 and 8).
+name: safenest
+
+x-pg: &pg
+  build:
+    context: .
+    dockerfile: docker/Dockerfile.pg
+  image: safenest-pg:latest
+  restart: unless-stopped
+  stop_grace_period: 20s
+
+x-etcd: &etcd
+  image: quay.io/coreos/etcd:v3.5.17
+  restart: unless-stopped
+
+services:
+  # ------------------------------------------------------------------ quorum
+  etcd-lahore:
+    <<: *etcd
+    container_name: safenest-etcd-lahore
+    command: >
+      etcd --name etcd-lahore --data-dir /etcd-data
+      --listen-client-urls http://0.0.0.0:2379 --advertise-client-urls http://etcd-lahore:2379
+      --listen-peer-urls http://0.0.0.0:2380 --initial-advertise-peer-urls http://etcd-lahore:2380
+      --initial-cluster etcd-lahore=http://etcd-lahore:2380,etcd-karachi=http://etcd-karachi:2380,etcd-cloud=http://etcd-cloud:2380
+      --initial-cluster-state new --initial-cluster-token safenest
+  etcd-karachi:
+    <<: *etcd
+    container_name: safenest-etcd-karachi
+    command: >
+      etcd --name etcd-karachi --data-dir /etcd-data
+      --listen-client-urls http://0.0.0.0:2379 --advertise-client-urls http://etcd-karachi:2379
+      --listen-peer-urls http://0.0.0.0:2380 --initial-advertise-peer-urls http://etcd-karachi:2380
+      --initial-cluster etcd-lahore=http://etcd-lahore:2380,etcd-karachi=http://etcd-karachi:2380,etcd-cloud=http://etcd-cloud:2380
+      --initial-cluster-state new --initial-cluster-token safenest
+  etcd-cloud:                      # the witness: a vote, no client data
+    <<: *etcd
+    container_name: safenest-etcd-cloud
+    command: >
+      etcd --name etcd-cloud --data-dir /etcd-data
+      --listen-client-urls http://0.0.0.0:2379 --advertise-client-urls http://etcd-cloud:2379
+      --listen-peer-urls http://0.0.0.0:2380 --initial-advertise-peer-urls http://etcd-cloud:2380
+      --initial-cluster etcd-lahore=http://etcd-lahore:2380,etcd-karachi=http://etcd-karachi:2380,etcd-cloud=http://etcd-cloud:2380
+      --initial-cluster-state new --initial-cluster-token safenest
+
+  # ------------------------------------------------------- site A and site B
+  pg-lahore:
+    <<: *pg
+    container_name: safenest-pg-lahore
+    hostname: pg-lahore
+    environment: {ROLE: patroni}
+    depends_on: [etcd-lahore, etcd-karachi, etcd-cloud]
+    # healthy = Lahore holds the leader lock and finished bootstrap; Karachi starts after
+    # that so a fresh lab always begins with Lahore as primary and Karachi as standby
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8008/primary >/dev/null"]
+      interval: 3s
+      timeout: 3s
+      retries: 60
+      start_period: 5s
+    ports: ["5433:5432", "8008:8008"]
+    volumes:
+      - lahore-data:/var/lib/postgresql/data
+      - ./docker/patroni-lahore.yml:/etc/patroni.yml:ro
+      - ./sql:/sql:ro
+
+  pg-karachi:
+    <<: *pg
+    container_name: safenest-pg-karachi
+    hostname: pg-karachi
+    environment: {ROLE: patroni}
+    depends_on:
+      etcd-lahore: {condition: service_started}
+      etcd-karachi: {condition: service_started}
+      etcd-cloud: {condition: service_started}
+      pg-lahore: {condition: service_healthy}
+    ports: ["5434:5432", "8009:8008"]
+    volumes:
+      - karachi-data:/var/lib/postgresql/data
+      - ./docker/patroni-karachi.yml:/etc/patroni.yml:ro
+      - ./sql:/sql:ro
+
+  haproxy:
+    image: haproxy:2.9-alpine
+    container_name: safenest-haproxy
+    restart: unless-stopped
+    depends_on: [pg-lahore, pg-karachi]
+    ports: ["5000:5000", "5001:5001", "7000:7000"]
+    volumes: ["./docker/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro"]
+
+  # ------------------------------------------------------------------ site C
+  pg-cloud:
+    <<: *pg
+    container_name: safenest-pg-cloud
+    hostname: pg-cloud
+    command: ["postgres", "-c", "wal_level=logical", "-c", "max_logical_replication_workers=8"]
+    environment:
+      ROLE: plain
+      POSTGRES_USER: safenest
+      POSTGRES_PASSWORD: safenest
+      POSTGRES_DB: safenest
+    depends_on: [haproxy]
+    ports: ["5435:5432"]
+    volumes:
+      - cloud-data:/var/lib/postgresql/data
+      # same schema, no publication (04); the subscription is created last
+      - ./sql/01_schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+      - ./sql/02_functions.sql:/docker-entrypoint-initdb.d/02_functions.sql:ro
+      - ./sql/03_security.sql:/docker-entrypoint-initdb.d/03_security.sql:ro
+      - ./sql/05_reports.sql:/docker-entrypoint-initdb.d/05_reports.sql:ro
+      - ./docker/cloud_subscribe.sh:/docker-entrypoint-initdb.d/99_subscribe.sh:ro
+      - ./docker/resubscribe_cloud.sh:/resubscribe_cloud.sh:ro
+
+  # --------------------------------------------------------------- optional
+  mongo:
+    image: mongo:7
+    container_name: safenest-mongo
+    restart: unless-stopped
+    ports: ["27017:27017"]
+    volumes: [mongodata:/data/db]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.runCommand({ping:1}).ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  neo4j:
+    image: neo4j:5
+    container_name: safenest-neo4j
+    profiles: ["graph"]
+    environment:
+      NEO4J_AUTH: neo4j/safenest-neo4j
+      NEO4J_server_memory_heap_max__size: 512m
+    ports: ["7474:7474", "7687:7687"]
+    volumes: [neo4jdata:/data]
+
+  app:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.app
+    container_name: safenest-app
+    restart: unless-stopped
+    depends_on:
+      haproxy: {condition: service_started}
+      mongo: {condition: service_healthy}
+    environment:
+      DATABASE_URL: postgresql://safenest:safenest@haproxy:5000/safenest?sslmode=require
+      SITE_C_DSN: postgresql://safenest:safenest@pg-cloud:5432/safenest
+      PATRONI_A_URL: http://pg-lahore:8008
+      PATRONI_B_URL: http://pg-karachi:8008
+      MONGO_URI: mongodb://mongo:27017
+      NEO4J_URI: ${NEO4J_URI:-}
+      NEO4J_PASSWORD: safenest-neo4j
+      GROUP_NUMBER: ${GROUP_NUMBER:-1}
+    ports: ["8080:8080"]
+
+networks:
+  default:
+    name: safenest_net
+
+volumes:
+  lahore-data:
+  karachi-data:
+  cloud-data:
+  mongodata:
+  neo4jdata:

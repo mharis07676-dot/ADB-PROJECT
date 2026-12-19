@@ -1,0 +1,77 @@
+# SafeNest - QUICK START (single site): PostgreSQL + MongoDB + the API/dashboard.
+#
+#   docker compose up -d --build
+#   docker compose run --rm app python -m scripts.generate_data --scale 0.1
+#   open http://localhost:8080
+#   docker compose run --rm app python -m scripts.run_tests --skip-ha
+#
+# Optional dependency graph in Neo4j:   docker compose --profile graph up -d
+# The full three-site architecture (Lahore / Karachi / Cloud) is docker-compose.ha.yml.
+name: safenest
+
+services:
+  postgres:
+    image: postgres:16
+    container_name: safenest-postgres
+    command: ["postgres", "-c", "wal_level=logical", "-c", "max_wal_senders=10",
+              "-c", "max_replication_slots=10", "-c", "shared_buffers=256MB"]
+    environment:
+      POSTGRES_USER: safenest
+      POSTGRES_PASSWORD: safenest
+      POSTGRES_DB: safenest
+    ports: ["15432:5432"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # runs once, on first start, in file-name order
+      - ./sql/01_schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+      - ./sql/02_functions.sql:/docker-entrypoint-initdb.d/02_functions.sql:ro
+      - ./sql/03_security.sql:/docker-entrypoint-initdb.d/03_security.sql:ro
+      - ./sql/04_replication.sql:/docker-entrypoint-initdb.d/04_replication.sql:ro
+      - ./sql/05_reports.sql:/docker-entrypoint-initdb.d/05_reports.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U safenest -d safenest"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  mongo:
+    image: mongo:7
+    container_name: safenest-mongo
+    ports: ["27017:27017"]
+    volumes: [mongodata:/data/db]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.runCommand({ping:1}).ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  neo4j:
+    image: neo4j:5
+    container_name: safenest-neo4j
+    profiles: ["graph"]
+    environment:
+      NEO4J_AUTH: neo4j/safenest-neo4j
+      NEO4J_server_memory_heap_max__size: 512m
+    ports: ["7474:7474", "7687:7687"]
+    volumes: [neo4jdata:/data]
+
+  app:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.app
+    container_name: safenest-app
+    depends_on:
+      postgres: {condition: service_healthy}
+      mongo: {condition: service_healthy}
+    environment:
+      DATABASE_URL: postgresql://safenest:safenest@postgres:5432/safenest
+      MONGO_URI: mongodb://mongo:27017
+      NEO4J_URI: ${NEO4J_URI:-}
+      NEO4J_PASSWORD: safenest-neo4j
+      GROUP_NUMBER: ${GROUP_NUMBER:-1}
+    ports: ["8080:8080"]
+
+volumes:
+  pgdata:
+  mongodata:
+  neo4jdata:
