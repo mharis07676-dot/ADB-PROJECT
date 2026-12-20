@@ -115,7 +115,7 @@ services:
     ports: ["5435:5432"]
     volumes:
       - cloud-data:/var/lib/postgresql/data
-      # same schema, no publication (04); the subscription is created last
+      # same schema, no publication (sql/12_replication.sql); the subscription is created last
       - ./sql/01_schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
       - ./sql/03_programs.sql:/docker-entrypoint-initdb.d/03_programs.sql:ro
       - ./sql/04_security.sql:/docker-entrypoint-initdb.d/04_security.sql:ro

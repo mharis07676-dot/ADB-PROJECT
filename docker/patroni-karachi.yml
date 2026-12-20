@@ -26,8 +26,11 @@ bootstrap:
         type: logical
         database: safenest
         plugin: pgoutput
-    synchronous_mode: true       # Karachi is the synchronous standby -> RPO 0
-    synchronous_mode_strict: true  # Karachi down: Lahore pauses writes instead of going async
+    # Synchronous replication is configured through PostgreSQL itself (synchronous_standby_names below), NOT through
+    # Patroni's synchronous_mode(_strict): in strict mode Patroni writes synchronous_standby_names = '*' when its
+    # standby is gone, and '*' also matches the cloud site's LOGICAL walsender - commits would then wait for (and be
+    # acknowledged by) the cloud instead of pausing. Measured: scripts/failure_tests.py F1.
+    synchronous_mode: false
     postgresql:
       use_pg_rewind: true
       use_slots: true
@@ -36,6 +39,8 @@ bootstrap:
         hot_standby: "on"
         max_wal_senders: 10
         max_replication_slots: 10
+        # every commit needs the other site (RPO 0); if it is down commits wait (CP choice of report 1.2 / 5.5)
+        synchronous_standby_names: "FIRST 1 (lahore, karachi)"
         wal_log_hints: "on"
         ssl: "on"
         ssl_cert_file: /etc/ssl/safenest/server.crt

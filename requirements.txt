@@ -5,3 +5,4 @@ requests>=2.31
 # optional - without them SafeNest falls back to PostgreSQL JSONB / relational tables
 pymongo>=4.6
 neo4j>=5.20
+pymysql>=1.1

@@ -1,0 +1,39 @@
+
+[1] Two sessions reserve the last slot ...
+    PASS (2.6s): 25 rounds x 8 simultaneous sessions on a node with 1 free slot: exactly one winner and free_slots=0 in 25/25 rounds
+
+[2] Retry the same backup request ...
+    PASS (0.1s): 42 submissions of one request (2 sequential + 40 concurrent): 1 job row, 1 reported created, all returned job_id 75067: True
+
+[3] Stop the Lahore primary ...
+    PASS (44.5s): killed safenest-pg-karachi (site KHI); LHR became primary after 21.7s, commits blocked while the new primary had no synchronous standby (CP): True; writes through HAProxy resumed 34.0s after the crash, once the old primary rejoined; 113 commits acknowledged before the crash, 120 in total, acknowledged commits missing on the new primary = 0 (RPO 0); crashed site rejoined as standby: True
+
+[4] Isolate one site ...
+    PASS (110.9s): isolated site LHR (safenest-pg-lahore + safenest-etcd-lahore); 117 samples of both nodes' primary status over 75s: simultaneous primaries = 0; majority side (KHI) primary after 20.6s; isolated side read OK=True, in recovery=True, write refused=True; after healing: cluster healthy=True, rows written during partition preserved (79/79 acked), rows from the isolated side=0
+
+[5] Corrupt a backup file ...
+    PASS (0.3s): flipped 1 byte: checksum re-check=False, verified flag=False, restore offered=False, audit event(s)=1; corrupted upload rejected (job status 'checksum_failed'); vault refuses to read it=True
+
+[6] 20,000 job peak with 300 restores ...
+    PASS (7.3s): 2000/2000 jobs started in 7.02s (284.9 jobs/s; window = 7200s) while 100/100 urgent restores were served on 10 hot nodes x 3 slots; slot wait p50/p95 = 1.0996/2.2305s, snapshot registration p50/p95 = 0.026/0.0607s; ingest errors 0; node/quota inconsistencies 0/0; all slots returned: True
+
+[7] Point-in-time restore ...
+    PASS (0.8s): restored 6 target times (incl. mid-incremental and mid-log) from full+incremental+log chains: state identical to ground truth for 6/6; target before first backup -> not restorable: True; corrupted log link -> chain not restorable: True, restore refused: True; PITR event recorded (pitr LHR->KHI)
+
+[8] Restricted client replication ...
+    PASS (1.0s): catalog: restricted->cloud node blocked (residency_blocked), permitted->cloud allowed, restricted snapshots on site-C nodes = 0; cloud replica: permitted client replicated=True, restricted rows in cloud tables=0, restricted client present=False, restricted snapshot present=False, permitted snapshot replicated=True, rows removed from cloud after the client became restricted=True
+
+[X1] Security: RLS, append-only audit, two-person purge ...
+    PASS (0.1s): row-level security: tenant sees only its own rows (clients=1, jobs=1; unconfigured session sees 0 clients): True; audit_log append-only: 3/3 tampering statements refused; two-person purge: self-approval refused=True, second approver executed=True, quota released (used=0), audit events=3/3: True
+
+[X2] Billing accuracy and all-or-nothing quota ...
+    PASS (0.1s): 2 x 5 GB registered: quota used 10,000,000,000 B, amount due 0.20 (expected 0.2); a third 5 GB snapshot exceeds the 12 GB quota -> 'quota_exceeded', and neither quota (10,000,000,000) nor node usage changed (all-or-nothing)
+
+[X3] Retention keeps dependency chains ...
+    PASS (3.0s): expired full/incremental kept while a later unexpired incremental depends on them, expired log purged independently -> survivors ['full', 'inc_live', 'inc_old', 'log_live']; after the dependents expire everything is purged -> survivors []; client quota released (used=0)
+
+[X4] Monthly partitions created / dropped safely ...
+    PASS (0.1s): created partition backup_job_2020_01 for an old month and dropped it again (nothing referenced it): ['backup_job_2020_01']; with the cutoff at now() only empty past partitions were dropped (4), partition backup_job_2026_08 that holds snapshots was kept: True
+
+12 passed, 0 failed, 0 skipped -> D:\ADB Project\safenest\TEST_RESULTS.md
+done

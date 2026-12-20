@@ -1,0 +1,25 @@
+database: RealDictRow({'v': '16.16 (Debian 16.16-1.pgdg13+1)', 'j': 1500915})
+telemetry backend: mongodb; 30 s per level; p95 in milliseconds
+
+--- load 1x (O1 3/s, O2 500/s, O3 3/s, O4 5/s, O5 1/s, O6 3/s)
+op   calls      p50      p95      max   target   errors  verdict
+O1      90     12.4     31.8     51.5      200        0  within target 
+O2   15000     43.0    152.5    778.4      100        0  MISSED 
+O3      90      8.3     16.4     36.1      300        0  within target 
+O4     150      8.5     43.2    358.6      500        0  within target 
+O5      30      7.8     13.8     17.0      300        0  within target 
+O6      90      8.5     31.3     32.2      300        0  within target 
+
+--- load 3x (O1 9/s, O2 1500/s, O3 9/s, O4 15/s, O5 3/s, O6 9/s)
+op   calls      p50      p95      max   target   errors  verdict
+O1     270     10.3     21.6     56.7      200        0  within target 
+O2   45000     65.7    119.1    327.7      100        0  MISSED 
+O3     270     10.0     35.7    106.2      300        0  within target 
+O4     450      7.3     13.6     35.9      500        0  within target 
+O5      90     10.4     32.9     79.4      300        0  within target 
+O6     270      6.6     29.3     53.8      300        0  within target 
+
+--- single executions
+O7 purge one batch of 10,000 expired snapshots: 10396 ms ({'o_purged': 10000, 'o_freed': 221912925311})  [rolled back]
+O8 SLA report of one client: median 2.3 ms, max 7.6 ms (target 5000)
+O9 impact of failed node 17: median 6.2 ms, max 21.6 ms (target 2000); 420 databases / 406 clients affected

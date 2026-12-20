@@ -1,6 +1,6 @@
 #!/bin/bash
 # Site C bootstrap: subscribe to the primary's row-filtered publication.
-# Rows of in_country_only clients are never sent (see sql/04_replication.sql).
+# Rows of residency_restricted clients are never sent (see sql/12_replication.sql).
 # The replication slot "cloud_sub" is a permanent logical slot owned by Patroni
 # (docker/patroni-*.yml, `slots:`), so it is kept - and copied to the standby - across
 # failovers. The subscription therefore must not create its own slot.

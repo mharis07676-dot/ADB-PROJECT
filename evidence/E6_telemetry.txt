@@ -34,3 +34,67 @@ true
   1000000 events generated, 390 s
   1500000 events generated, 600 s
   2000000 events generated, 831 s
+  2500000 events generated, 1037 s
+  3000000 events generated, 1255 s
+  3500000 events generated, 1475 s
+  4000000 events generated, 1679 s
+  generated 4000000 events (+ ~6% duplicate deliveries); stored 4000000; duplicates rejected by the unique event_id index: 240310
+  load time 1683 s = 2377 events/s; late (>15 min) among distinct events: 240264 (6.0 %)
+== 5. queries (readConcern majority, 4000000 documents)
+  Q1 retries by client (aggregation): 1736 ms
+[
+  {
+    _id: 1,
+    n: 2675
+  },
+  {
+    _id: 10,
+    n: 2664
+  },
+  {
+    _id: 2,
+    n: 2653
+  },
+  {
+    _id: 19,
+    n: 2640
+  },
+  {
+    _id: 40,
+    n: 2613
+  }
+]
+  agent_retry share of events: 8.0 %
+  Q2 late-arrival share (aggregation): 5023 ms
+[
+  {
+    _id: true,
+    n: 240264
+  },
+  {
+    _id: false,
+    n: 3759736
+  }
+]
+  Q3 latest 5 events of client 7 (compound index): 6 ms
+  5 documents, newest first: 2026-12-19T16:24:03.270Z > 2026-12-19T16:21:19.949Z > 2026-12-19T16:20:09.767Z > 2026-12-19T16:18:44.553Z > 2026-12-19T16:13:34.356Z
+  Q3 plan: {"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"client_id":1,"event_time":-1},"indexName":"client_id_1_event_time_-1","isMultiKey":false,"multiKe
+  Q3 docs examined 5, keys examined 5
+== replica set
+[
+  {
+    name: 'safenest-lab-mongo-1:27017',
+    state: 'PRIMARY',
+    lagSecs: 11.453
+  },
+  {
+    name: 'safenest-lab-mongo-2:27017',
+    state: 'SECONDARY',
+    lagSecs: 11.456
+  },
+  {
+    name: 'safenest-lab-mongo-3:27017',
+    state: 'SECONDARY',
+    lagSecs: 11.457
+  }
+]

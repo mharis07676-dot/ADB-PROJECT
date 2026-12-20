@@ -1,0 +1,25 @@
+client 350 (unrestricted, database 1100) and client 351 (restricted, database 1101); node 1
+
+[1] PostgreSQL: job created, then marked success
+    job_id 79489, status success, restricted=False
+
+[2] MongoDB: agent upload events ingested
+    4 events ingested into postgresql-jsonb (duplicates rejected: 0)
+
+[3] PostgreSQL: CALL sp_register_snapshot
+    snapshot_id 41075; used_bytes +5,000,000,000; amount_due +0.10
+
+[4] PostgreSQL: CALL sp_reserve_restore
+    restore_id 3169; node 1 free_slots 20 -> 19
+
+[5] PostgreSQL: restore done, slot released, audit written (one transaction)
+    restore 3169 = done (finished_at set: True); free_slots 19 -> 20; 2 audit_log rows: [(None, 'running'), ('running', 'done')]
+
+[6] Karachi / Cloud: rows visible according to the residency rule
+    unrestricted client 350: client row on LHR=1 KHI=1 CLD=1
+    restricted   client 351: client row on LHR=1 KHI=1 CLD=0
+    unrestricted job 79489: LHR=1 KHI=1 CLD=1
+    restricted   job 79490: LHR=1 KHI=1 CLD=0
+
+[7] PostgreSQL: v_client_sla shows the restore
+    restores=1, met_rto=true, average duration 00:04:00

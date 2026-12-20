@@ -377,7 +377,7 @@ def _patroni_has_sync_standby(site):
             members = json.load(r).get("members", [])
     except Exception:
         return False
-    return any(m.get("role") == "sync_standby" and m.get("state") == "streaming"
+    return any(m.get("role") in ("sync_standby", "replica") and m.get("state") == "streaming"
                and (m.get("lag") or 0) == 0 for m in members)
 
 
@@ -423,17 +423,28 @@ def t3_stop_primary():
     pre = len(w.acked)
     t0 = time.time()
     _docker("kill", names[victim])                                    # crash, no clean shutdown
-    promoted_at, first_write = None, None
-    while time.time() - t0 < 300:
-        if promoted_at is None and _http(config.PATRONI_URLS[survivor] + "/primary") == 200:
+    promoted_at, first_write, blocked_alone = None, None, None
+    while time.time() - t0 < 120 and promoted_at is None:
+        if _http(config.PATRONI_URLS[survivor] + "/primary") == 200:
             promoted_at = time.time() - t0
-        n0 = len(w.acked)
         time.sleep(0.5)
-        if len(w.acked) > n0 and promoted_at is not None:
+    if promoted_at is not None:
+        # CP design: the lone new primary must NOT acknowledge commits (its synchronous standby is gone).
+        time.sleep(4)
+        n0 = len(w.acked)
+        time.sleep(3)
+        blocked_alone = len(w.acked) == n0
+    # bring the crashed site back; it rejoins as the synchronous standby and releases the blocked commits
+    _docker("start", names[victim])
+    t1 = time.time()
+    n0 = len(w.acked)
+    while time.time() - t1 < 240:
+        if len(w.acked) > n0:
             first_write = time.time() - t0
             break
+        time.sleep(0.5)
     w.stop = True
-    w.join()
+    w.join(timeout=30)
     time.sleep(1)
     with db.connect() as c, c.cursor() as cur:
         cur.execute("SELECT pg_is_in_recovery()")
@@ -441,18 +452,17 @@ def t3_stop_primary():
         cur.execute("SELECT seq FROM ha_probe WHERE run_id = %s", (w.run_id,))
         present = {r[0] for r in cur.fetchall()}
     lost = [x for x in w.acked if x not in present]
-    # bring the crashed site back; it must rejoin as a standby
-    _docker("start", names[victim])
     rejoined = wait_healthy(240)
-    ok = (promoted_at is not None and promoted_at < 300 and first_write is not None and not in_rec
-          and not lost and rejoined == survivor)
+    ok = (promoted_at is not None and promoted_at < 120 and first_write is not None and not in_rec
+          and not lost and rejoined == survivor and blocked_alone is True)
     return (PASS if ok else FAIL,
             f"killed {names[victim]} (site {victim}); {survivor} became primary after "
-            f"{promoted_at:.1f}s, first successful write through HAProxy after "
-            f"{first_write if first_write is None else round(first_write, 1)}s (limit 300s); "
+            f"{promoted_at:.1f}s, commits blocked while the new primary had no "
+            f"synchronous standby (CP): {blocked_alone}; writes through HAProxy resumed {first_write if first_write is None else round(first_write, 1)}s "
+            f"after the crash, once the old primary rejoined; "
             f"{pre} commits acknowledged before the crash, {len(w.acked)} in total, acknowledged commits "
             f"missing on the new primary = {len(lost)} (RPO 0); crashed site rejoined as standby: "
-            f"{rejoined == survivor}") if promoted_at is not None else (FAIL, "no promotion within 300s")
+            f"{rejoined == survivor}") if promoted_at is not None else (FAIL, "no promotion within 120s")
 
 
 def t4_isolate():
@@ -494,7 +504,7 @@ def t4_isolate():
     rc_write, out_write = local_sql("INSERT INTO ha_probe (run_id, seq) VALUES ('isolated', 1)")
     isolated_ro = rc_read == 0 and out_rec.endswith("t") and rc_write != 0
     w.stop = True
-    w.join()
+    w.join(timeout=20)
     # heal
     _docker("network", "connect", net, etcd[start])
     _docker("network", "connect", net, pg[start])

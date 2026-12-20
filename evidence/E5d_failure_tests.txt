@@ -1,0 +1,23 @@
+
+== F1  the synchronous standby stops; Lahore (primary) keeps trying to commit
+  commits before the outage: median 4 ms (12 samples)
+  standby LHR stopped for ~20 s: the longest commit took 22.5 s (commits while it was down: 0; a commit blocks until the standby is back)
+  standby streaming and synchronous again 2.3 s after the restart
+  node 7 free_slots on primary = 20, on standby = 20; replay lag = 0 bytes; standby in recovery=true
+
+== F2  the cloud site is cut off from the network for 60 s while the catalog keeps taking writes
+  2293 catalog inserts in 60 s while the cloud was unreachable; commit p95 during the cut = 8 ms, errors 0
+  the primary retains 3216 kB of WAL for slot cloud_sub (subscriber 3290408 bytes behind, active=False)
+  after reconnecting the cloud caught up in 6.0 s (unrestricted job rows primary=69338, cloud=69338)
+
+== F3  the Lahore-Karachi link is cut (the standby's Postgres and its etcd member become unreachable)
+  60 s cut: simultaneous primaries observed = 0; leader during the cut = KHI (unchanged: True)
+  the longest commit took 74.8 s (commits wait for the unreachable standby); after reconnecting, normal commits resumed 3.4 s later
+
+== F4  the primary stops: failover timeline
+  old primary KHI killed at t=0; Patroni saw it fail at 1.3 s, LHR was promoted at 20.5 s, commits blocked on the lone new primary (CP): True; writes through HAProxy resumed at 35.7 s (after the old primary rejoined)
+  cloud subscription after failover: enabled=True, apply workers running=1
+  catalog rows 79333 before / 79333 after (nothing acknowledged was lost)
+  old primary restarted and rebuilt/rejoined as standby in 11 s (cluster healthy: True, leader now LHR)
+
+F1=PASS  F2=PASS  F3=PASS  F4=PASS
